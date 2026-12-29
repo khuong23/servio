@@ -1,0 +1,3004 @@
+openapi: 3.1.0
+info:
+  title: Servio · service-request
+  version: 1.0.0
+  description: |
+    ### Báo lỗi và yêu cầu
+    Thành viên báo lỗi qua `/issue-reports`. Quản lý cơ sở hoặc quản trị khách hàng có thể đóng nội bộ qua `/{id}/close` hoặc gửi thẳng cho nhà cung cấp qua `/{id}/forward` dưới cùng nhóm đường dẫn.
+
+    ### Tiếp nhận và dự toán
+    Chi nhánh phụ trách kiểm tra bảo hành. Với yêu cầu sửa chữa hoặc bảo hành ở `REVIEWING`, quản lý tạo lệnh `REPAIR`. Chỉ quản trị khách hàng được phản hồi dự toán trên cổng khách hàng.
+
+    Qua Gateway, hai nhóm `/issue-reports` và `/estimates` nằm dưới `/api/service-requests`.
+servers:
+  - url: /api
+security:
+  - bearer: []
+paths:
+  /issue-reports:
+    get:
+      summary: List reports in scope. Members see only their own reports at active sites
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: siteId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Restrict the current scope to one site.
+        - name: displayStatus
+          in: query
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/IssueDisplayStatus"
+              - type: string
+                enum:
+                  - AWAITING_CONFIRMATION
+                  - ACTION_REQUIRED
+          description: ACTION_REQUIRED selects both SITE_PENDING and PENDING before pagination. Each item retains its
+            display status. AWAITING_CONFIRMATION selects RESOLVED requests (response displayStatus COMPLETED
+            with awaitingConfirmation true). COMPLETED selects only CLOSED requests. CLOSED_INTERNAL excludes
+            site rejections.
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+          description: Case-insensitive equipment name search. Managers and admins also search equipment identifiers via
+            Asset.
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+          description: Inclusive creation date in Vietnam.
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+          description: Inclusive creation date in Vietnam. Must be on or after from.
+      description: Members see their own reports at ACTIVE sites. Site managers see reports they submitted or triaged
+        and open work at their assigned site. Customer Admin sees the customer scope.
+      x-permissions:
+        - issue_report:read_self
+      responses:
+        "200":
+          description: Reports ordered by createdAt and id descending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuePage"
+        "400":
+          description: Invalid filters, pagination or reversed date range
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Site filter does not match the assigned manager site
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+    post:
+      summary: Submit an internal report. CUSTOMER_USER requires qrToken and ACTIVE membership
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - equipmentId
+                - title
+                - description
+              properties:
+                equipmentId:
+                  type: string
+                  format: uuid
+                title:
+                  type: string
+                  maxLength: 200
+                  pattern: \S
+                description:
+                  type: string
+                  maxLength: 10000
+                  pattern: \S
+                photoIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  maxItems: 3
+                  uniqueItems: true
+                qrToken:
+                  type: string
+                  maxLength: 255
+                  pattern: ^[A-Za-z0-9_-]{22,255}$
+              additionalProperties: false
+      description: CUSTOMER_USER must include qrToken for the same equipment. Photos must be unused and owned by the
+        same reporter at this site. A report creates no Service Request.
+      x-permissions:
+        - issue_report:create
+      responses:
+        "201":
+          description: Created row. Member reports start at SITE_PENDING if a manager is assigned. Other reports start at
+            PENDING.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueCreated"
+        "400":
+          description: Invalid input, expired photo or photo unavailable for this report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Missing member QR token, inactive site grant or insufficient permission
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Equipment does not match the scan or customer/site scope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: CONFLICT for a retired machine, duplicate open member report or a fourth member submission within
+            60 seconds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/summary:
+    get:
+      summary: Read scoped issue counts
+      x-permissions:
+        - issue_report:read_self
+      responses:
+        "200":
+          description: Scoped counts independent of the list filters
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - pending
+                  - processing
+                properties:
+                  pending:
+                    type: integer
+                    minimum: 0
+                    description: All raw PENDING reports including SITE_PENDING.
+                  processing:
+                    type: integer
+                    minimum: 0
+                    description: Linked requests in the FORWARDED or PROCESSING groups or awaiting confirmation at RESOLVED.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/site-equipment/{id}:
+    get:
+      summary: Read resolution history for equipment at the assigned site
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      description: Site Manager only. The path id identifies the equipment. Results require a resolution timestamp.
+      x-permissions:
+        - equipment:read_site
+      responses:
+        "200":
+          description: RESOLVED and CLOSED request results with linked site reports, newest resolution first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SiteResolution"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/attachments:
+    post:
+      summary: Upload a JPEG or PNG up to 5 MiB. CUSTOMER_USER must supply qrToken
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+                qrToken:
+                  type: string
+                  maxLength: 255
+                  pattern: ^[A-Za-z0-9_-]{22,255}$
+                equipmentId:
+                  type: string
+                  format: uuid
+      description: Site managers use their assignment. Members supply a QR token. Customer Admin supplies equipmentId
+        to resolve the site through Asset. A staged photo can be claimed once by an issue report or a service
+        request information response.
+      x-permissions:
+        - issue_report:create
+      responses:
+        "201":
+          description: Temporary photo id, available for linking for 24 hours
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - id
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+        "400":
+          description: Missing file or invalid JPEG or PNG content
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Missing or malformed member QR token, inactive membership or no assigned site
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Site has no manager
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: PAYLOAD_TOO_LARGE for a file above the 5 MiB limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/{id}/attachments/{fileId}:
+    get:
+      summary: Read an authorized report attachment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: path
+          name: fileId
+          required: true
+          schema:
+            type: string
+            format: uuid
+      x-permissions:
+        - issue_report:read_self
+      responses:
+        "200":
+          description: Image bytes
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/{id}:
+    get:
+      summary: Read a report within the current scope
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      x-permissions:
+        - issue_report:read_self
+      responses:
+        "200":
+          description: Report with photo references and role-specific request fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueDetail"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/{id}/triage:
+    post:
+      summary: Customer Admin or assigned Site Manager reviews SITE_PENDING without creating a Service Request
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - decision
+                - reviewNote
+              properties:
+                decision:
+                  type: string
+                  enum:
+                    - CLOSED
+                    - REJECTED
+                reviewNote:
+                  type: string
+                  maxLength: 2000
+                  pattern: \S
+              additionalProperties: false
+      x-permissions:
+        - issue_report:triage
+      responses:
+        "201":
+          description: Decision recorded. Use forward to create a request directly from SITE_PENDING.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueDetail"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Report no longer waiting at this site
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /issue-reports/{id}/close:
+    post:
+      summary: Customer Admin or assigned Site Manager closes a pending report internally
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reviewNote
+              properties:
+                reviewNote:
+                  type: string
+                  maxLength: 2000
+                  pattern: \S
+              additionalProperties: false
+      x-permissions:
+        - issue_report:review
+      responses:
+        "201":
+          description: Report closed internally
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueDetail"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "409":
+          description: Report is no longer pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /issue-reports/{id}/forward:
+    post:
+      summary: Customer Admin or assigned Site Manager forwards SITE_PENDING or PENDING into a single Service Request
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - title
+                - description
+                - type
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+                  pattern: \S
+                description:
+                  type: string
+                  maxLength: 10000
+                  pattern: \S
+                type:
+                  $ref: "#/components/schemas/CustomerRequestType"
+                priority:
+                  $ref: "#/components/schemas/Priority"
+                reviewNote:
+                  type: string
+                  maxLength: 2000
+              additionalProperties: false
+      x-permissions:
+        - issue_report:review
+        - service_request:create
+      responses:
+        "201":
+          description: Forwarded report with serviceRequestId. Repeated forwarding returns the same linked request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueDetail"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "409":
+          description: Report is no longer pending or the equipment has moved to another site
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: EQUIPMENT_NOT_FOUND or EQUIPMENT_RETIRED when preparing a new request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /service-requests/{requestId}/branch:
+    patch:
+      summary: Tenant Admin allocates an unassigned service case
+      description: Records actor/reason in history. Existing active branch ownership is preserved; Request may change
+        only before acceptance, Work Order only while branch is null. Source Request must be allocated first for
+        legacy Work Orders.
+      x-permissions:
+        - branch:manage
+      x-user-types:
+        - TENANT_STAFF
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - branchId
+                - expectedBranchId
+                - reason
+              properties:
+                branchId:
+                  type: string
+                  format: uuid
+                expectedBranchId:
+                  type:
+                    - string
+                    - "null"
+                  format: uuid
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        "200":
+          description: Allocated branch recorded
+        "403":
+          description: Requires Tenant Admin branch management permission
+        "404":
+          description: Case or active branch not found in tenant
+        "409":
+          description: Allocation is locked or stale; reload source
+  /service-requests:
+    get:
+      tags:
+        - Requests
+      summary: List service requests
+      description: Site Manager reads use current Asset site membership and skip bulk expiration. For other roles this
+        reconciles due/legacy expired estimates within the authenticated scope before filtering and counting, so
+        recovered requests appear in REVIEWING.
+      x-permissions:
+        - service_request:read
+      parameters:
+        - name: siteId
+          in: query
+          description: Filter by site within the authenticated scope
+          schema:
+            type: string
+            format: uuid
+        - name: branchId
+          in: query
+          description: Tenant Admin branch filter; staff cannot widen their own branch
+          schema:
+            type: string
+            format: uuid
+        - name: unallocated
+          in: query
+          description: Tenant Admin central queue
+          schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+        - name: followUp
+          in: query
+          description: Staff-only current follow-up queue, with existing tenant and branch scope. UNRESOLVED requires
+            ACCEPTED or REVIEWING and no active WO; PARTIALLY_RESOLVED requires RESOLVED and no active WO.
+            Pagination total uses the same predicate. CUSTOMER receives 403. unallocated=true also returns 403
+            for non-admin callers.
+          schema:
+            type: string
+            enum:
+              - UNRESOLVED
+              - PARTIALLY_RESOLVED
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          description: Search in request number and title
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          description: Comma-separated statuses
+          schema:
+            type: string
+        - name: customerId
+          in: query
+          description: Ignored for CUSTOMER accounts
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentIds
+          in: query
+          description: Comma-separated equipment UUIDs; mutually exclusive with equipmentId.
+          schema:
+            type: string
+            maxLength: 10000
+        - name: createdFrom
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: createdTo
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/Priority"
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum:
+              - createdAt
+              - -createdAt
+              - priority
+              - -priority
+            default: -createdAt
+      responses:
+        "200":
+          description: Page of requests
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/ServiceRequest"
+    post:
+      tags:
+        - Requests
+      summary: Create a service request
+      description: |-
+        CUSTOMER_ADMIN creates for their own customer and CUSTOMER_SITE_MANAGER for their assigned site
+        (`customerId` omitted and taken from the token) and their own equipment.
+        SERVICE_MANAGER receives 403 FORBIDDEN, including from old access tokens;
+        the role retains its separate request-processing and Work Order actions.
+        Equipment is validated through Asset (`GET /internal/equipment/{id}`
+        with the caller's token). Warranty is checked and snapshotted when a
+        staff member reviews the request. Writes `ServiceRequestCreated` and
+        initial `ServiceRequestStatusChanged`.
+      x-permissions:
+        - service_request:create
+      x-user-types:
+        - CUSTOMER
+      x-events:
+        - ServiceRequestCreated.v1
+        - ServiceRequestStatusChanged.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateServiceRequest"
+      responses:
+        "201":
+          description: Created with status NEW
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceRequestDetail"
+        "400":
+          description: Invalid request input. Customer-created requests use REPAIR.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: EQUIPMENT_NOT_FOUND, EQUIPMENT_RETIRED, CUSTOMER_REQUIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Asset Service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /service-requests/summary:
+    get:
+      tags:
+        - Requests
+      summary: Summarize requests using the list filters and authorization scope
+      description: Site Manager reads use current Asset site membership and skip bulk expiration. For other roles this
+        reconciles due/legacy expired estimates within the authenticated scope before grouping, using the same
+        expiration recovery as the list API.
+      x-permissions:
+        - service_request:read
+      parameters:
+        - name: siteId
+          in: query
+          description: Filter by site within the authenticated scope
+          schema:
+            type: string
+            format: uuid
+        - name: customerId
+          in: query
+          description: Ignored for CUSTOMER accounts
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentIds
+          in: query
+          description: Comma-separated equipment UUIDs
+          schema:
+            type: string
+            maxLength: 10000
+        - name: createdFrom
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: createdTo
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/Priority"
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: Total and counts by request status over all matching rows
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RequestSummary"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /service-requests/customer-report:
+    get:
+      tags:
+        - Requests
+      summary: Customer-safe report of the authenticated customer's requests
+      description: |-
+        CUSTOMER_ADMIN only. Customer scope comes from the
+        verified principal; customerId query parameters are ignored. This
+        projection contains no internal comments, estimates, technician KPIs,
+        or cross-customer data. Dates and equipment filters match the list and
+        summary predicates. Site filtering is not available until an
+        authorized batch Asset projection is integrated.
+      x-permissions:
+        - service_request:read
+      x-user-types:
+        - CUSTOMER
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentIds
+          in: query
+          description: Comma-separated equipment UUIDs
+          schema:
+            type: string
+            maxLength: 10000
+        - name: createdFrom
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: createdTo
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: Page and status summary of customer-visible requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerRequestReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /service-requests/{requestId}:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      tags:
+        - Requests
+      summary: Request detail with warranty snapshot and live estimate
+      description: Site Manager reads use current Asset site membership and skip bulk expiration. For other roles this
+        reconciles due/legacy expired estimates and reads the updated request before returning status,
+        liveEstimate and allowedActions.
+      x-permissions:
+        - service_request:read
+      responses:
+        "200":
+          description: Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceRequestDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Requests
+      summary: Edit title, description or priority while NEW or AWAITING_INFO
+      x-permissions:
+        - service_request:create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+                description:
+                  type: string
+                priority:
+                  $ref: "#/components/schemas/Priority"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceRequest"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /internal/service-requests/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags:
+        - Requests
+      summary: Request reference for another authenticated service
+      description: Includes title for the Work Order Service Request snapshot.
+      x-permissions:
+        - service_request:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Request reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceRequestRef"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /service-requests/{requestId}/history:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      tags:
+        - Requests
+      summary: Status changes and visible request activities, oldest first
+      x-permissions:
+        - service_request:read
+      responses:
+        "200":
+          description: Request timeline, including comments visible to the caller
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/HistoryEntry"
+  /service-requests/{requestId}/result/attachments:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      tags:
+        - Requests
+      summary: List published result files for an authorized Service Request
+      description: |-
+        Only CUSTOMER-visible, verified, non-deleted files are returned.
+        Work Order's WORK_ORDER_NOT_FOUND is mapped to an empty page only after
+        Service Request authorization; other upstream errors are not converted
+        to an empty result.
+      x-permissions:
+        - service_request:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Published attachment metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishedAttachmentsPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          $ref: "#/components/responses/UpstreamUnavailable"
+  /service-requests/{requestId}/result/attachments/{attachmentId}/download:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+      - name: attachmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags:
+        - Requests
+      summary: Get a short-lived URL for a published result file
+      description: |-
+        Reauthorizes the Service Request, then asks Work Order to recheck file
+        relation, visibility, deletion and storage before signing. The URL is
+        not persisted or logged. Responses are Cache-Control: no-store.
+      x-permissions:
+        - service_request:read
+      responses:
+        "200":
+          description: Short-lived download capability
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttachmentDownloadTicket"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          $ref: "#/components/responses/UpstreamUnavailable"
+  /service-requests/{requestId}/review:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: NEW → REVIEWING and record current warranty snapshot
+      description: Calls Asset warranty-status; the review transition and initial warranty snapshot are saved atomically.
+      x-permissions:
+        - service_request:review
+      responses:
+        "200":
+          description: Request after review and warranty snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceRequestDetail"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+        "503":
+          description: Asset Service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /service-requests/{requestId}/request-info:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: Request information or append questions while AWAITING_INFO
+      description: Each nonempty line of reason is a freeform prompt. Numbering is optional. The current list is
+        limited to 50 items. Questions appear in infoRequest, separate from comments.
+      x-permissions:
+        - service_request:review
+      requestBody:
+        $ref: "#/components/requestBodies/RequiredReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /service-requests/{requestId}/info-response:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: Submit partial answers without leaving AWAITING_INFO
+      description: Customer Admin or Site Manager for this site only. Supply the current revision and changed answers.
+        Send text, photoIds from POST /issue-reports/attachments, or both. An item accepts up to three images in
+        total. New images are appended. Omitted values remain unchanged.
+      x-permissions:
+        - service_request:read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - revision
+                - answers
+              properties:
+                revision:
+                  type: string
+                  format: uuid
+                answers:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required:
+                      - itemId
+                    anyOf:
+                      - required:
+                          - answer
+                      - required:
+                          - photoIds
+                    properties:
+                      photoIds:
+                        type: array
+                        minItems: 1
+                        maxItems: 3
+                        uniqueItems: true
+                        items:
+                          type: string
+                          format: uuid
+                      itemId:
+                        type: string
+                        format: uuid
+                      answer:
+                        type: string
+                        minLength: 1
+                        maxLength: 5000
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "400":
+          description: Unknown or repeated item, blank or unchanged response
+        "409":
+          description: Stale revision or invalid status
+  /service-requests/{requestId}/info-photos/{photoId}:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+      - name: photoId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Read a submitted image from an information response
+      description: Requires read access to the request within tenant, branch, customer and site scope. Only linked
+        CUSTOMER images are available.
+      x-permissions:
+        - service_request:read
+      responses:
+        "200":
+          description: Private image stream
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Request or linked image not found in scope
+  /service-requests/{requestId}/confirm-info:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: Confirm sufficient information and return to REVIEWING
+      description: The reviewer may confirm with unanswered items. Chat and customer replies never confirm automatically.
+      x-permissions:
+        - service_request:review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - revision
+              properties:
+                revision:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          description: Stale revision or invalid status
+  /service-requests/{requestId}/warranty-check:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: Record the warranty decision snapshot (status stays REVIEWING)
+      description: Calls Asset `GET /equipment/{id}/warranty-status` and stores the result.
+      x-permissions:
+        - service_request:review
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+        "503":
+          description: UPSTREAM_UNAVAILABLE — Asset Service is down
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /service-requests/{requestId}/accept:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: REVIEWING → ACCEPTED (only with an IN_WARRANTY snapshot)
+      x-permissions:
+        - service_request:review
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+        "422":
+          description: WARRANTY_CHECK_REQUIRED or ESTIMATE_REQUIRED (out of warranty)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /service-requests/{requestId}/reject:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: NEW / REVIEWING / AWAITING_INFO → REJECTED
+      x-permissions:
+        - service_request:review
+      requestBody:
+        $ref: "#/components/requestBodies/RequiredReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /service-requests/{requestId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: Cancel a request within the customer's scope
+      description: Only customers may cancel in NEW, AWAITING_INFO, AWAITING_CUSTOMER_APPROVAL or COST_REJECTED.
+        PROCESSING returns 409 WORK_ORDER_CANCELLATION_REQUIRED.
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - service_request:read
+      requestBody:
+        $ref: "#/components/requestBodies/OptionalReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "403":
+          description: FORBIDDEN — only customers may cancel a service request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: INVALID_STATE_TRANSITION or WORK_ORDER_CANCELLATION_REQUIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /service-requests/{requestId}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: RESOLVED → CLOSED (customer confirms the result)
+      x-permissions:
+        - service_request:read
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /service-requests/{requestId}/reopen:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      tags:
+        - Transitions
+      summary: RESOLVED → ACCEPTED (work not satisfactory)
+      x-permissions:
+        - service_request:read
+      requestBody:
+        $ref: "#/components/requestBodies/RequiredReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/Request"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /service-requests/{requestId}/comments:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      tags:
+        - Comments
+      summary: Comments, oldest first (CUSTOMER accounts get only CUSTOMER comments)
+      x-permissions:
+        - service_request:read
+      responses:
+        "200":
+          description: Comments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Comment"
+    post:
+      tags:
+        - Comments
+      summary: Add a comment
+      description: |-
+        CUSTOMER accounts always write `CUSTOMER` comments (visibility ignored).
+        `INTERNAL` needs service_request:comment_internal. Comments do not change the request status.
+      x-permissions:
+        - service_request:read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - content
+              properties:
+                content:
+                  type: string
+                  maxLength: 5000
+                visibility:
+                  $ref: "#/components/schemas/Visibility"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Comment"
+  /service-requests/{requestId}/estimates:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      tags:
+        - Cost estimates
+      summary: All revisions, newest first (CUSTOMER accounts never see DRAFT)
+      x-permissions:
+        - service_request:read
+      description: Performs lazy expiration of a SENT estimate whose validUntil is before today's Asia/Ho_Chi_Minh
+        date. Atomically returns an eligible waiting request to REVIEWING and recovers legacy EXPIRED requests;
+        keeps previous revisions and hides DRAFT from customers.
+      responses:
+        "200":
+          description: Revisions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CostEstimate"
+    post:
+      tags:
+        - Cost estimates
+      summary: Create a DRAFT revision (n+1)
+      x-permissions:
+        - cost_estimate:manage
+      description: Allowed while the Service Request is REVIEWING or COST_REJECTED and the recorded warranty/incident
+        assessment permits an estimate. Reconciles due/legacy expired estimates first, allowing a waiting
+        request to recover to REVIEWING without opening detail first. The request is locked while allocating the
+        next revision number; old EXPIRED revisions are retained and concurrent creation permits only one live
+        revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CostEstimateInput"
+      responses:
+        "201":
+          description: Draft created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostEstimate"
+        "409":
+          description: LIVE_ESTIMATE_EXISTS or INVALID_STATE_TRANSITION
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /estimates/{estimateId}:
+    parameters:
+      - $ref: "#/components/parameters/EstimateId"
+    put:
+      tags:
+        - Cost estimates
+      summary: Replace the items of a DRAFT revision (total recomputed)
+      x-permissions:
+        - cost_estimate:manage
+      description: Replaces all editable fields and items. The backend recomputes item amounts and total using exact
+        decimals; IDs, amounts, tenant and request IDs are not accepted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CostEstimateInput"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostEstimate"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+    delete:
+      tags:
+        - Cost estimates
+      summary: Delete a DRAFT revision
+      x-permissions:
+        - cost_estimate:manage
+      description: Only DRAFT estimates can be deleted.
+      responses:
+        "204":
+          description: Deleted
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /estimates/{estimateId}/send:
+    parameters:
+      - $ref: "#/components/parameters/EstimateId"
+    post:
+      tags:
+        - Cost estimates
+      summary: DRAFT → SENT; request → AWAITING_CUSTOMER_APPROVAL
+      x-permissions:
+        - cost_estimate:manage
+      description: "Requires a staff warranty snapshot other than IN_WARRANTY and a non-expired validUntil, if
+        supplied. Emits ServiceRequestStatusChanged in the same transaction as status/history changes. PART
+        lines are re-checked against the Inventory catalogue first: a changed standard price returns 409
+        ESTIMATE_PART_PRICE_CHANGED with `details` [{lineId, partId, sku, estimatePrice, catalogPrice}]; an
+        inactive/missing part or a legacy PART line without partId returns 422; an edit racing the send returns
+        409 ESTIMATE_CHANGED."
+      responses:
+        "200":
+          $ref: "#/components/responses/Estimate"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /estimates/{estimateId}/revise:
+    parameters:
+      - $ref: "#/components/parameters/EstimateId"
+    post:
+      tags:
+        - Cost estimates
+      summary: SENT → SUPERSEDED and a new DRAFT revision; request → REVIEWING
+      x-permissions:
+        - cost_estimate:manage
+      description: Creates the next draft by copying the sent revision's items and editable metadata. Expiration is
+        checked under the request/estimate locks; an expired estimate commits EXPIRED and the eligible request's
+        REVIEWING transition before returning 409 ESTIMATE_EXPIRED. No replacement draft is created by that
+        failed revise; use the existing create-draft endpoint after recovery. Old EXPIRED revisions also return
+        ESTIMATE_EXPIRED without disturbing a newer live revision.
+      responses:
+        "201":
+          $ref: "#/components/responses/Estimate"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /estimates/{estimateId}/approve:
+    parameters:
+      - $ref: "#/components/parameters/EstimateId"
+    post:
+      tags:
+        - Cost estimates
+      summary: SENT → APPROVED; request → ACCEPTED (customer side)
+      x-permissions:
+        - cost_estimate:respond
+      x-user-types:
+        - CUSTOMER
+      description: A customer can approve only an estimate belonging to their customer. If expired, the estimate is
+        marked EXPIRED and the eligible waiting request returns to REVIEWING with system-authored history/outbox
+        in the same transaction, then approval returns 409 ESTIMATE_EXPIRED with no customer response. Repeating
+        approval on an EXPIRED revision returns the same error and does not disturb a replacement. Approval of a
+        valid SENT estimate enqueues CostEstimatePartsSnapshot.v1 (APPROVED, linked PART lines) in the same
+        transaction; cancelling, rejecting or reopening the request for a new estimate later enqueues a
+        WITHDRAWN snapshot.
+      responses:
+        "200":
+          $ref: "#/components/responses/Estimate"
+        "409":
+          description: INVALID_STATE_TRANSITION or ESTIMATE_EXPIRED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /estimates/{estimateId}/reject:
+    parameters:
+      - $ref: "#/components/parameters/EstimateId"
+    post:
+      tags:
+        - Cost estimates
+      summary: SENT → REJECTED; request → COST_REJECTED (customer side)
+      x-permissions:
+        - cost_estimate:respond
+      x-user-types:
+        - CUSTOMER
+      description: Expiration is checked under the request/estimate locks. An expired estimate commits EXPIRED and the
+        eligible request's REVIEWING transition, then returns 409 ESTIMATE_EXPIRED without a customer response
+        or rejection comment. Repeating on an EXPIRED revision does not disturb a newer live revision.
+      requestBody:
+        $ref: "#/components/requestBodies/OptionalReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/Estimate"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /service-requests/{id}/warranty-assessment:
+    post:
+      summary: Assess incident coverage independently of temporal warranty
+      description: Service Manager, REVIEWING/COST_REJECTED, no live estimate. Source is the applied snapshot captured
+        at warranty review. Covered cause must match policy and time; in-term exclusion must match applied
+        policy. Unknown stays under review. Does not VOID Warranty.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  coverageAssessment:
+                    type: object
+                  assessmentVersion:
+                    type: integer
+                    minimum: 0
+                    maximum: 2147483647
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssessmentCommand"
+  /service-requests/{id}/warranty-assessments:
+    get:
+      summary: Service Manager assessment audit, newest 100 versions; tenant scope applies
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Assessment, version, actor and timestamp for each saved assessment
+        "403":
+          description: Customer/role not allowed
+        "404":
+          description: Request outside scope
+  /service-requests/{id}/feedback:
+    get:
+      summary: Phản hồi hiện tại và canSubmit. Khách chỉ thấy đúng customer. Nhân viên theo branch scope.
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - CUSTOMER
+        - TENANT_STAFF
+      x-permissions:
+        - service_request:read
+    post:
+      summary: rating nguyên 1–5, comment tùy chọn tối đa 2.000 ký tự. Chỉ Customer Admin, hồ sơ CLOSED.
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - CUSTOMER
+        - TENANT_STAFF
+      x-permissions:
+        - service_request:read
+      requestBody:
+        description: FeedbackInput
+        content:
+          application/json:
+            schema:
+              type: object
+  /service-requests/{id}/internal-costs:
+    get:
+      summary: current, history, currency VND. Chỉ Tenant Admin hoặc Service Manager đúng branch.
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - CUSTOMER
+        - TENANT_STAFF
+      x-permissions:
+        - service_request:read
+    post:
+      summary: version nguyên từ 0, reason bắt buộc, items tối đa 30 dòng. Mỗi dòng có type LABOR/TRAVEL, description,
+        quantity nguyên 1–10.000, unitCost chuỗi VND nguyên tối đa 11 chữ số.
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - CUSTOMER
+        - TENANT_STAFF
+      x-permissions:
+        - service_request:read
+      requestBody:
+        description: CostRevisionInput
+        content:
+          application/json:
+            schema:
+              type: object
+  /service-requests/reports/business:
+    get:
+      summary: Phân trang, q, from/to theo ngày tạo yêu cầu, branchId, customerId. Trả số liệu đối chiếu, phản hồi,
+        giá trị Cost Estimate đã duyệt và chi phí đã ghi nhận. Chỉ staff có report:read và vai trò quản lý phù
+        hợp.
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /service-requests/reports/customers:
+    get:
+      summary: ids phân cách bằng dấu phẩy, tối đa 100. Số yêu cầu đang mở và ngày gửi gần nhất theo khách trong phạm
+        vi tài khoản.
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /issue-reports/public-qr/{id}/forward:
+    post:
+      summary: Chuyển phản ánh QR thành yêu cầu
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-permissions:
+        - issue_report:review
+        - service_request:create
+  /service-requests/tenant-review/branch/{id}:
+    get:
+      summary: Tổng hợp yêu cầu của chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - branch:manage
+  /internal/service-requests/work-context:
+    get:
+      summary: Thông tin yêu cầu cho lệnh công việc
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - service_request:read
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    RequestId:
+      name: requestId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EstimateId:
+      name: estimateId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    IssueDisplayStatus:
+      type: string
+      enum:
+        - SITE_PENDING
+        - SITE_REJECTED
+        - PENDING
+        - FORWARDED
+        - PROCESSING
+        - COMPLETED
+        - CLOSED_INTERNAL
+        - REJECTED
+    IssuePage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required:
+            - items
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/IssueDetail"
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details: {}
+    IssueCreated:
+      allOf:
+        - $ref: "#/components/schemas/IssueFields"
+        - type: object
+          required:
+            - serviceRequestId
+            - displayStatus
+          properties:
+            serviceRequestId:
+              type: "null"
+            displayStatus:
+              type: string
+              enum:
+                - SITE_PENDING
+                - PENDING
+    SiteResolution:
+      type: object
+      required:
+        - resolutionResult
+        - resolutionSummary
+        - resolvedAt
+      properties:
+        resolutionResult:
+          type:
+            - string
+            - "null"
+        resolutionSummary:
+          type:
+            - string
+            - "null"
+        resolvedAt:
+          type: string
+          format: date-time
+    IssueDetail:
+      allOf:
+        - $ref: "#/components/schemas/IssueFields"
+        - type: object
+          required:
+            - photos
+            - awaitingConfirmation
+          properties:
+            photos:
+              type: array
+              items:
+                type: object
+                required:
+                  - id
+                  - mime
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  mime:
+                    type: string
+                    enum:
+                      - image/jpeg
+                      - image/png
+            awaitingConfirmation:
+              type: boolean
+              description: True while the linked Service Request is RESOLVED.
+            serviceRequestId:
+              type:
+                - string
+                - "null"
+              format: uuid
+              description: Only returned to CUSTOMER_ADMIN or CUSTOMER_SITE_MANAGER
+            requestNo:
+              type: string
+              description: Only returned to CUSTOMER_ADMIN or CUSTOMER_SITE_MANAGER when linked
+    CustomerRequestType:
+      type: string
+      description: REPAIR includes faults with unknown cause and potential warranty coverage. Periodic maintenance
+        starts from a Maintenance Plan and Maintenance Task.
+      enum:
+        - REPAIR
+    Priority:
+      type: string
+      enum:
+        - LOW
+        - NORMAL
+        - HIGH
+        - URGENT
+    PageMeta:
+      type: object
+      required:
+        - page
+        - pageSize
+        - total
+      properties:
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    ServiceRequest:
+      type: object
+      required:
+        - id
+        - requestNo
+        - customerId
+        - equipmentId
+        - requesterId
+        - type
+        - priority
+        - title
+        - status
+        - resolutionResult
+        - resolutionSummary
+        - resolvedWorkOrderNo
+        - resolutionCompletedAt
+        - createdAt
+        - updatedAt
+      properties:
+        onsite:
+          type: boolean
+          readOnly: true
+          description: Technician diagnosis and consent on the work order
+        branchId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Responsible branch; null is the central allocation queue
+        id:
+          type: string
+          format: uuid
+        requestNo:
+          type: string
+          examples:
+            - SR-2026-0001
+        customerId:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        requesterId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/Type"
+        priority:
+          $ref: "#/components/schemas/Priority"
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          $ref: "#/components/schemas/Status"
+        resolutionResult:
+          type:
+            - string
+            - "null"
+          enum:
+            - RESOLVED
+            - PARTIALLY_RESOLVED
+            - UNRESOLVED
+            - null
+        resolutionSummary:
+          type:
+            - string
+            - "null"
+          maxLength: 2000
+          description: Customer-visible summary only; internal Work Order and Service Report content is not returned.
+        resolvedWorkOrderNo:
+          type:
+            - string
+            - "null"
+        resolutionCompletedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        followUp:
+          type:
+            - object
+            - "null"
+          readOnly: true
+          description: Current staff-only follow-up. Null for customers and inactive warnings. Reason requires
+            service_request:comment_internal and is text from the matching applied WO lifecycle occurrence;
+            legacy missing reasons stay null. Reading notifications has no effect on this projection.
+          properties:
+            result:
+              type: string
+              enum:
+                - UNRESOLVED
+                - PARTIALLY_RESOLVED
+            reason:
+              type:
+                - string
+                - "null"
+              maxLength: 2000
+            workOrderId:
+              type:
+                - string
+                - "null"
+              format: uuid
+            workOrderNo:
+              type:
+                - string
+                - "null"
+            recordedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            responsibleRole:
+              type: string
+              enum:
+                - SERVICE_MANAGER
+                - TENANT_ADMIN
+            nextAction:
+              type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        closedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+    RequestSummary:
+      type: object
+      required:
+        - total
+        - byStatus
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        byStatus:
+          type: object
+          required:
+            - NEW
+            - REVIEWING
+            - AWAITING_INFO
+            - AWAITING_CUSTOMER_APPROVAL
+            - ACCEPTED
+            - PROCESSING
+            - RESOLVED
+            - CLOSED
+            - REJECTED
+            - CANCELLED
+            - COST_REJECTED
+          properties:
+            NEW:
+              type: integer
+              minimum: 0
+            REVIEWING:
+              type: integer
+              minimum: 0
+            AWAITING_INFO:
+              type: integer
+              minimum: 0
+            AWAITING_CUSTOMER_APPROVAL:
+              type: integer
+              minimum: 0
+            ACCEPTED:
+              type: integer
+              minimum: 0
+            PROCESSING:
+              type: integer
+              minimum: 0
+            RESOLVED:
+              type: integer
+              minimum: 0
+            CLOSED:
+              type: integer
+              minimum: 0
+            REJECTED:
+              type: integer
+              minimum: 0
+            CANCELLED:
+              type: integer
+              minimum: 0
+            COST_REJECTED:
+              type: integer
+              minimum: 0
+    CustomerRequestReport:
+      type: object
+      required:
+        - page
+        - pageSize
+        - total
+        - summary
+        - items
+      properties:
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+          minimum: 0
+        summary:
+          $ref: "#/components/schemas/RequestSummary"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CustomerReportRequest"
+    CreateServiceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - equipmentId
+        - type
+        - title
+        - description
+      properties:
+        customerId:
+          type: string
+          format: uuid
+          description: Optional for staff (derived from equipment); CUSTOMER accounts use their own
+        equipmentId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/CustomerRequestType"
+        priority:
+          $ref: "#/components/schemas/Priority"
+        title:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 10000
+    ServiceRequestDetail:
+      allOf:
+        - $ref: "#/components/schemas/ServiceRequest"
+        - type: object
+          properties:
+            infoRequest:
+              type:
+                - object
+                - "null"
+              readOnly: true
+              required:
+                - revision
+                - completedAt
+                - items
+                - responded
+              properties:
+                revision:
+                  type: string
+                  format: uuid
+                completedAt:
+                  type:
+                    - string
+                    - "null"
+                  format: date-time
+                responded:
+                  type: boolean
+                  description: Customer has responded since the latest questions.
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - id
+                      - prompt
+                      - answer
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      prompt:
+                        type: string
+                      answer:
+                        type:
+                          - string
+                          - "null"
+                      photoIds:
+                        type: array
+                        maxItems: 3
+                        items:
+                          type: string
+                          format: uuid
+            nextAction:
+              type:
+                - string
+                - "null"
+              readOnly: true
+              description: Vietnamese guidance based on current status, permitted actions and visible estimate. Conditional
+                direct-estimate/inspection guidance does not establish diagnostic readiness or customer consent.
+            confirmation:
+              type:
+                - object
+                - "null"
+              readOnly: true
+              description: Existing request closure audit only. Does not prove on-site arrival, report receipt,
+                report-revision approval or cost consent. Null unless the request is currently CLOSED.
+              properties:
+                kind:
+                  type: string
+                  const: REQUEST_CLOSURE
+                actorId:
+                  type:
+                    - string
+                    - "null"
+                  format: uuid
+                recordedAt:
+                  type: string
+                  format: date-time
+            warrantyCheck:
+              type:
+                - object
+                - "null"
+              properties:
+                result:
+                  type: string
+                  enum:
+                    - IN_WARRANTY
+                    - OUT_OF_WARRANTY
+                    - NO_WARRANTY
+                warrantyId:
+                  type:
+                    - string
+                    - "null"
+                  format: uuid
+                warrantyEndDate:
+                  type:
+                    - string
+                    - "null"
+                  format: date
+                checkedBy:
+                  type: string
+                  format: uuid
+                checkedAt:
+                  type: string
+                  format: date-time
+            liveEstimate:
+              oneOf:
+                - $ref: "#/components/schemas/CostEstimate"
+                - type: "null"
+            allowedActions:
+              type: array
+              description: Actions the caller may perform now (drives the UI buttons)
+              items:
+                type: string
+                examples:
+                  - review
+                  - reject
+    ServiceRequestRef:
+      type: object
+      required:
+        - id
+        - requestNo
+        - status
+        - title
+        - customerId
+        - equipmentId
+        - type
+        - priority
+      properties:
+        onsite:
+          type: boolean
+          readOnly: true
+        warrantyResult:
+          type:
+            - string
+            - "null"
+          readOnly: true
+        policy:
+          type:
+            - object
+            - "null"
+          readOnly: true
+        id:
+          type: string
+          format: uuid
+        requestNo:
+          type: string
+        status:
+          $ref: "#/components/schemas/Status"
+        title:
+          type: string
+        customerId:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/Type"
+        priority:
+          $ref: "#/components/schemas/Priority"
+    HistoryEntry:
+      oneOf:
+        - $ref: "#/components/schemas/StatusChange"
+        - $ref: "#/components/schemas/CommentActivity"
+    PublishedAttachmentsPage:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required:
+            - items
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/PublishedAttachment"
+    AttachmentDownloadTicket:
+      type: object
+      required:
+        - downloadUrl
+        - expiresAt
+      properties:
+        downloadUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+    Comment:
+      type: object
+      required:
+        - id
+        - authorUserId
+        - visibility
+        - content
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        authorUserId:
+          type: string
+          format: uuid
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        content:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    Visibility:
+      type: string
+      enum:
+        - INTERNAL
+        - CUSTOMER
+      default: INTERNAL
+    CostEstimate:
+      type: object
+      required:
+        - id
+        - requestId
+        - revisionNo
+        - currency
+        - totalAmount
+        - status
+        - items
+      properties:
+        id:
+          type: string
+          format: uuid
+        requestId:
+          type: string
+          format: uuid
+        revisionNo:
+          type: integer
+          minimum: 1
+        currency:
+          type: string
+        totalAmount:
+          type: string
+          description: Decimal string
+        status:
+          type: string
+          enum:
+            - DRAFT
+            - SENT
+            - APPROVED
+            - REJECTED
+            - EXPIRED
+            - SUPERSEDED
+        validUntil:
+          type:
+            - string
+            - "null"
+          format: date
+        notes:
+          type:
+            - string
+            - "null"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CostEstimateItem"
+        createdBy:
+          type: string
+          format: uuid
+        respondedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        respondedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+    CostEstimateInput:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        currency:
+          type: string
+          pattern: ^[A-Za-z]{3}$
+          default: VND
+        validUntil:
+          type: string
+          format: date
+        notes:
+          type: string
+          description: Customer-visible commercial terms; never store INTERNAL notes here.
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/CostEstimateItemInput"
+    ModelServicePoliciesError:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          maxLength: 200
+        message:
+          type: string
+          maxLength: 10000
+        details:
+          type: object
+      required:
+        - code
+        - message
+    AssessmentCommand:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        cause:
+          $ref: "#/components/schemas/Cause"
+        decision:
+          type: string
+          enum:
+            - COVERED
+            - NOT_COVERED
+        reason:
+          type: string
+          maxLength: 2000
+          minLength: 1
+      required:
+        - expectedVersion
+        - cause
+        - decision
+        - reason
+    IssueFields:
+      type: object
+      required:
+        - id
+        - tenantId
+        - customerId
+        - customerSiteId
+        - equipmentId
+        - reportedBy
+        - reportCode
+        - equipmentName
+        - siteName
+        - reporterName
+        - title
+        - description
+        - status
+        - siteReview
+        - siteReviewedBy
+        - revision
+        - reviewedBy
+        - reviewedAt
+        - reviewNote
+        - createdAt
+        - updatedAt
+        - displayStatus
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerSiteId:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        reportedBy:
+          type: string
+          format: uuid
+        reportCode:
+          type: string
+        equipmentName:
+          type: string
+        siteName:
+          type: string
+        reporterName:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum:
+            - PENDING
+            - FORWARDED
+            - CLOSED_INTERNAL
+        siteReview:
+          type:
+            - string
+            - "null"
+          enum:
+            - null
+            - WAITING
+            - REJECTED
+            - CLOSED
+        siteReviewedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        reviewedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        reviewedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        reviewNote:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        displayStatus:
+          $ref: "#/components/schemas/IssueDisplayStatus"
+    Type:
+      type: string
+      description: Stored classification, including historical warranty and inspection requests.
+      enum:
+        - WARRANTY
+        - REPAIR
+        - INSPECTION
+    Status:
+      type: string
+      enum:
+        - NEW
+        - REVIEWING
+        - AWAITING_INFO
+        - AWAITING_CUSTOMER_APPROVAL
+        - ACCEPTED
+        - PROCESSING
+        - RESOLVED
+        - CLOSED
+        - REJECTED
+        - CANCELLED
+        - COST_REJECTED
+    CustomerReportRequest:
+      type: object
+      required:
+        - id
+        - requestNo
+        - equipmentId
+        - type
+        - priority
+        - title
+        - status
+        - resolutionResult
+        - resolutionSummary
+        - resolvedWorkOrderNo
+        - resolutionCompletedAt
+        - createdAt
+        - updatedAt
+        - resolvedAt
+        - closedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        requestNo:
+          type: string
+        equipmentId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/Type"
+        priority:
+          $ref: "#/components/schemas/Priority"
+        title:
+          type: string
+        status:
+          $ref: "#/components/schemas/Status"
+        resolutionResult:
+          type:
+            - string
+            - "null"
+          enum:
+            - RESOLVED
+            - PARTIALLY_RESOLVED
+            - UNRESOLVED
+            - null
+        resolutionSummary:
+          type:
+            - string
+            - "null"
+          maxLength: 2000
+          description: Published customer-safe resolution only
+        resolvedWorkOrderNo:
+          type:
+            - string
+            - "null"
+        resolutionCompletedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        closedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+    StatusChange:
+      type: object
+      required:
+        - kind
+        - id
+        - newStatus
+        - changedAt
+      properties:
+        kind:
+          type: string
+          const: STATUS_CHANGED
+        id:
+          type: string
+          format: uuid
+        oldStatus:
+          oneOf:
+            - $ref: "#/components/schemas/Status"
+            - type: "null"
+        newStatus:
+          $ref: "#/components/schemas/Status"
+        changedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: NULL when changed by an event
+        reason:
+          type:
+            - string
+            - "null"
+        changedAt:
+          type: string
+          format: date-time
+    CommentActivity:
+      type: object
+      required:
+        - kind
+        - id
+        - authorUserId
+        - visibility
+        - content
+        - occurredAt
+      properties:
+        kind:
+          type: string
+          const: COMMENT_ADDED
+        id:
+          type: string
+          format: uuid
+        authorUserId:
+          type: string
+          format: uuid
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        content:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+    PublishedAttachment:
+      type: object
+      required:
+        - id
+        - fileName
+        - mimeType
+        - sizeBytes
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        mimeType:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+            - application/pdf
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+        createdAt:
+          type: string
+          format: date-time
+    CostEstimateItem:
+      type: object
+      required:
+        - itemType
+        - description
+        - quantity
+        - unitPrice
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        itemType:
+          type: string
+          enum:
+            - LABOR
+            - PART
+            - TRAVEL
+            - OTHER
+        description:
+          type: string
+          maxLength: 255
+        quantity:
+          type: string
+          pattern: ^\d{1,10}(\.\d{1,2})?$
+          description: NUMERIC(12,2) decimal string, > 0
+        unitPrice:
+          type: string
+          pattern: ^\d{1,12}(\.\d{1,2})?$
+          description: NUMERIC(14,2) decimal string, >= 0
+        amount:
+          type: string
+          readOnly: true
+          description: round(quantity × unitPrice, 2), generated by the database
+        partId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          readOnly: true
+          description: Staff only. Inventory Part priced on a PART line; omitted for CUSTOMER accounts.
+        partSku:
+          type:
+            - string
+            - "null"
+          readOnly: true
+          description: Staff only. SKU snapshot taken when the line was priced.
+        partUnit:
+          type:
+            - string
+            - "null"
+          readOnly: true
+          description: Staff only. Unit snapshot taken when the line was priced.
+        catalogPricingVersion:
+          type:
+            - integer
+            - "null"
+          readOnly: true
+          description: Staff only. Inventory pricingVersion at pricing time.
+    CostEstimateItemInput:
+      type: object
+      additionalProperties: false
+      required:
+        - itemType
+        - quantity
+      description: 'LABOR/TRAVEL/OTHER require description and unitPrice. PART requires partId from the Inventory
+        catalogue: the server always uses the catalogue standard price and writes the description "SKU · name";
+        a supplied description is ignored and a supplied unitPrice must equal the standard price (409
+        ESTIMATE_PART_PRICE_CHANGED otherwise). PART errors (422) — ESTIMATE_PART_REQUIRED,
+        ESTIMATE_PART_NOT_FOUND, ESTIMATE_PART_INACTIVE, ESTIMATE_PART_PRICE_MISSING,
+        ESTIMATE_PART_FRACTIONAL_QUANTITY, ESTIMATE_PART_DUPLICATE, ESTIMATE_TOO_MANY_PARTS (max 50),
+        ESTIMATE_CURRENCY_MISMATCH (VND only); 400 ESTIMATE_PART_ONLY_FOR_PART_LINES.'
+      properties:
+        itemType:
+          type: string
+          enum:
+            - LABOR
+            - PART
+            - TRAVEL
+            - OTHER
+        description:
+          type: string
+          maxLength: 255
+        partId:
+          type: string
+          format: uuid
+        quantity:
+          type: string
+          pattern: ^\d{1,10}(\.\d{1,2})?$
+          description: NUMERIC(12,2) decimal string, > 0
+        unitPrice:
+          type: string
+          pattern: ^\d{1,12}(\.\d{1,2})?$
+          description: NUMERIC(14,2) decimal string, >= 0
+    Cause:
+      type: string
+      enum:
+        - MANUFACTURING_DEFECT
+        - ACCIDENTAL_DAMAGE
+        - LIQUID_INGRESS
+        - MISUSE
+        - WEAR_AND_TEAR
+  responses:
+    Unauthorized:
+      description: Invalid access token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Required permission or customer scope is missing
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SiteUpstreamError:
+      description: UPSTREAM_ERROR from a dependent service
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SiteUnavailable:
+      description: Required service unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InvalidSiteInput:
+      description: Invalid input or UUID (VALIDATION_FAILED or BAD_REQUEST)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SiteResourceNotFound:
+      description: Resource not found in the current scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadRequest:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Not found or outside the caller's scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InvalidTransition:
+      description: INVALID_STATE_TRANSITION (details.from, details.action)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamError:
+      description: Work Order returned an unexpected error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamUnavailable:
+      description: Work Order or its storage is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Request:
+      description: The request after the transition
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ServiceRequest"
+    Estimate:
+      description: The estimate revision after the action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CostEstimate"
+  requestBodies:
+    RequiredReason:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - reason
+            properties:
+              reason:
+                type: string
+                minLength: 1
+                maxLength: 2000
+    OptionalReason:
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              reason:
+                type: string
+                maxLength: 2000

@@ -1,0 +1,45 @@
+# Node
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.log
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Nest
+apps/*/dist/
+
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# Vite
+apps/web/dist/
+
+# Flutter / Dart
+apps/mobile/.dart_tool/
+apps/mobile/build/
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test
+.nyc_output/
+
+# Prisma generated
+**/generated/
+
+# Temporary
+tmp/
+temp/
+.local/

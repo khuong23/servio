@@ -1,0 +1,243 @@
+.qr-signal,
+.qr-history {
+  padding: 1rem;
+  border: 1px solid #cddbd4;
+  background: #f3f7f4;
+  color: #203c34;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.qr-signal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.qr-signal small,
+.qr-history small {
+  display: block;
+  color: #48645c;
+  margin-bottom: 0.35rem;
+}
+.qr-signal h2,
+.qr-history p {
+  margin: 0.25rem 0;
+}
+.qr-signal button,
+.qr-history summary {
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  color: #18594c;
+}
+.qr-signal button {
+  padding: 0.7rem 1rem;
+  border: 1px solid #8caf9f;
+  border-radius: 8px;
+  background: white;
+}
+.qr-signal button:hover {
+  background: #e0eee8;
+}
+.qr-history section {
+  padding-top: 0.85rem;
+  margin-top: 0.85rem;
+  border-top: 1px solid #cddbd4;
+}
+.qr-danger {
+  color: #9c341c;
+  background: #fff0e8;
+  padding: 0.5rem 0.8rem;
+  border-radius: 8px;
+}
+.minh-intake-form fieldset {
+  min-width: 0;
+}
+.minh-intake-form select {
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+  border: 1px solid #bfcac3;
+  border-radius: 8px;
+  padding: 0.5rem;
+}
+
+.minh-public-page {
+  display: grid;
+  gap: 16px;
+}
+.qr-options,
+.qr-contact,
+.qr-track form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.qr-track form {
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-top: 14px;
+}
+.qr-track input {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #bfcac3;
+  border-radius: 7px;
+  font: inherit;
+  box-sizing: border-box;
+}
+.qr-actions .qr-signal,
+.qr-actions fieldset,
+.qr-receipt {
+  display: grid;
+  gap: 14px;
+}
+.qr-actions .qr-signal {
+  grid-template-columns: 1fr;
+}
+.minh-public-page .qr-alt {
+  background: white;
+  color: #215446;
+  border: 1px solid #acc7bd;
+}
+.minh-public-page .qr-options button:first-child {
+  background: #205e50;
+  color: white;
+}
+.minh-public-page button:hover:not(:disabled) {
+  filter: brightness(0.93);
+}
+.qr-receipt code {
+  font-size: clamp(0.95rem, 4vw, 1.2rem);
+  color: #18594c;
+  background: #eff6f2;
+  padding: 14px;
+  text-align: center;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.qr-actions h2,
+.qr-receipt h2,
+.qr-receipt p {
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .qr-options,
+  .qr-contact,
+  .qr-track form {
+    grid-template-columns: 1fr;
+  }
+  .minh-public-page {
+    margin: 0 auto;
+    gap: 12px;
+  }
+  .qr-actions fieldset {
+    padding: 0;
+  }
+}
+
+.qr-inbox-bar,
+.qr-review-meta,
+.qr-choices,
+.qr-review-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.qr-inbox-bar,
+.qr-review-meta {
+  justify-content: space-between;
+}
+.qr-inbox-bar label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.qr-review.m1-card {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: clamp(16px, 2vw, 26px);
+  border: 1px solid #d6ded4;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.qr-review :is(p, h2) {
+  margin: 0;
+}
+.qr-review-meta {
+  color: #53665f;
+  font-size: 0.9rem;
+}
+.qr-review-meta strong {
+  background: #e5f1ec;
+  color: #226450;
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+.qr-review-links a {
+  color: #993f1c;
+  font-weight: 600;
+}
+.qr-choices {
+  padding-top: 16px;
+  border-top: 1px solid #dde2da;
+}
+.qr-review .qr-choices button {
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: white;
+  color: #253b36;
+  border: 1px solid #cbd5cb;
+  font: inherit;
+  cursor: pointer;
+}
+.qr-review .qr-choices button:is(:hover, [aria-pressed='true']) {
+  background: #fdf1e9;
+  border-color: #b34e23;
+  color: #903910;
+}
+.qr-decision,
+.qr-review-note {
+  display: grid;
+  gap: 12px;
+  background: #f3f6f1;
+  padding: 16px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+}
+.qr-decision label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+}
+.qr-decision :is(textarea, select),
+.qr-inbox-bar select {
+  background: white;
+  color: #20362f;
+  border: 1px solid #bdcbbf;
+  border-radius: 7px;
+  padding: 10px 12px;
+  font: inherit;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.qr-decision textarea {
+  width: 100%;
+  resize: vertical;
+  font-weight: 400;
+}
+.qr-decision select {
+  width: min(100%, 240px);
+}
+@media (max-width: 620px) {
+  .qr-choices button,
+  .qr-inbox-bar label,
+  .qr-inbox-bar select {
+    width: 100%;
+  }
+}

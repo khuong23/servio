@@ -1,0 +1,283 @@
+// Maintenance Service — maintenance_db (plans, tasks and model maintenance policies; ADR 0018)
+//
+// Source of truth for the table structure is prisma/migrations/0001_init
+// (copied from docs/erd/pbl6-schema-v3.1.sql). This file mirrors it for the
+// Prisma Client. Partial unique indexes and CHECK constraints live only in
+// the migration; see prisma/README.md before changing anything here.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Immutable package versions; modelId is an Asset logical reference.
+model MaintenancePackage {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  modelId String @map("model_id") @db.Uuid
+  code String @db.VarChar(100)
+  revision Int
+  status String @default("ACTIVE") @db.VarChar(20)
+  body Json
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  @@unique([tenantId, modelId, code, revision])
+  @@unique([tenantId, id])
+  @@index([tenantId, modelId, status], map: "maintenance_packages_model_status")
+  @@map("maintenance_packages")
+}
+
+/// frequency_unit: DAY | WEEK | MONTH | YEAR (frequency_value > 0).
+/// status: ACTIVE | PAUSED | INACTIVE.
+model MaintenancePlan {
+  planningInputHash String? @map("planning_input_hash") @db.Char(64)
+  setupGroup      MaintenanceSetupGroup? @relation(fields: [tenantId, setupGroupId], references: [tenantId, registrationId], onDelete: Restrict, onUpdate: NoAction)
+  commitment      MaintenanceCommitment? @relation(fields: [tenantId, commitmentId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_plans_commitment_fkey")
+  branchId        String?                @map("branch_id") @db.Uuid
+  scheduleMode    String                 @default("RECURRING") @map("schedule_mode") @db.VarChar(20)
+  maxOccurrences  Int?                   @map("max_occurrences")
+  fixedDates      Json?                  @map("fixed_dates")
+  commitmentId    String?                @map("commitment_id") @db.Uuid
+  policyVersionId String?                @map("policy_version_id") @db.Uuid
+  checklist       Json?
+  setupGroupId    String?                @map("setup_group_id") @db.Uuid
+  setupItemId     String?                @map("setup_item_id") @db.Uuid
+  id              String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String                 @map("tenant_id") @db.Uuid
+  /// Logical reference to asset_db.equipments.id
+  equipmentId     String                 @map("equipment_id") @db.Uuid
+  /// Asset-owned customer snapshot; updated after EquipmentMoved is consumed.
+  customerId      String                 @map("customer_id") @db.Uuid
+  customerSiteId  String?                @map("customer_site_id") @db.Uuid
+  snapshotVersion Int                    @default(0) @map("snapshot_version")
+  anchorDate      DateTime               @map("anchor_date") @db.Date
+  name            String                 @db.VarChar(200)
+  description     String?
+  frequencyUnit   String                 @map("frequency_unit") @db.VarChar(20)
+  frequencyValue  Int                    @map("frequency_value")
+  termMode        String                 @default("UNLIMITED") @map("term_mode") @db.VarChar(20)
+  termYears       Int?                   @map("term_years")
+  endDate         DateTime?              @map("end_date") @db.Date
+  lastCompletedAt DateTime?              @map("last_completed_at") @db.Timestamptz(6)
+  nextDueDate     DateTime               @map("next_due_date") @db.Date
+  status          String                 @default("ACTIVE") @db.VarChar(30)
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tasks           MaintenanceTask[]
+  history         MaintenanceHistory[]
+
+  setupRegistrationId String?   @map("setup_registration_id") @db.Uuid
+  setupInputHash      String?   @map("setup_input_hash") @db.Char(64)
+  setupLinkedAt       DateTime? @map("setup_linked_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, setupRegistrationId])
+  @@unique([tenantId, setupGroupId, setupItemId])
+  @@unique([tenantId, id])
+  @@index([tenantId, nextDueDate, status], map: "idx_maintenance_plans_due")
+  @@index([tenantId, equipmentId], map: "idx_maintenance_plans_equipment")
+  @@index([tenantId, customerId], map: "idx_maintenance_plans_customer")
+  @@index([tenantId, branchId, status], map: "idx_maintenance_plans_branch")
+  @@map("maintenance_plans")
+}
+
+model MaintenanceCommitment {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String            @map("tenant_id") @db.Uuid
+  registrationId    String            @map("registration_id") @db.Uuid
+  equipmentId       String            @map("equipment_id") @db.Uuid
+  customerId        String            @map("customer_id") @db.Uuid
+  customerSiteId    String?           @map("customer_site_id") @db.Uuid
+  branchId          String?           @map("branch_id") @db.Uuid
+  commitmentVersion Int               @default(1) @map("commitment_version")
+  maintenanceStatus String            @map("maintenance_status") @db.VarChar(20)
+  planningStatus    String            @default("WAITING_PLANNING") @map("planning_status") @db.VarChar(30)
+  handoverCompleted Boolean           @default(false) @map("handover_completed")
+  handoverDate      DateTime?         @map("handover_date") @db.Date
+  scheduleLocked    Boolean           @default(false) @map("schedule_locked")
+  lockedBy          String?           @map("locked_by") @db.Uuid
+  lockedAt          DateTime?         @map("locked_at") @db.Timestamptz(6)
+  maintenanceCount  Int?              @map("maintenance_count")
+  fixedDates        Json?             @map("fixed_dates")
+  sourceSnapshot    Json?             @map("source_snapshot")
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  plans             MaintenancePlan[]
+
+  @@unique([tenantId, registrationId])
+  @@unique([tenantId, id])
+  @@index([tenantId, equipmentId], map: "idx_maintenance_commitments_equipment")
+  @@index([tenantId, branchId, planningStatus], map: "idx_maintenance_commitments_branch_status")
+  @@map("maintenance_commitments")
+}
+
+/// One task per plan and scheduled date. work_order_id is set from Work Order
+/// events and is unique when present (partial unique index in SQL).
+/// status: PENDING | WORK_ORDER_CREATED | COMPLETED | FAILED | CANCELLED.
+model MaintenanceTask {
+  instructionTitle    String?                         @map("instruction_title") @db.VarChar(200)
+  completionSummary   Json?                           @map("completion_summary")
+  policyVersionId     String?                         @map("policy_version_id") @db.Uuid
+  checklist           Json?
+  id                  String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String                          @map("tenant_id") @db.Uuid
+  maintenancePlanId   String                          @map("maintenance_plan_id") @db.Uuid
+  scheduledDate       DateTime                        @map("scheduled_date") @db.Date
+  customerId          String                          @map("customer_id") @db.Uuid
+  customerSiteId      String?                         @map("customer_site_id") @db.Uuid
+  /// Logical reference to workorder_db.work_orders.id
+  workOrderId         String?                         @map("work_order_id") @db.Uuid
+  status              String                          @default("PENDING") @db.VarChar(30)
+  attemptCount        Int                             @default(0) @map("attempt_count")
+  lastError           String?                         @map("last_error")
+  createdAt           DateTime                        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt         DateTime?                       @map("completed_at") @db.Timestamptz(6)
+  maintenancePlan     MaintenancePlan                 @relation(fields: [tenantId, maintenancePlanId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+  workOrderLinks      MaintenanceWorkOrderLink[]
+  replacementRequests MaintenanceReplacementRequest[]
+
+  @@unique([maintenancePlanId, scheduledDate])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, scheduledDate], map: "idx_maintenance_tasks_status_date")
+  @@map("maintenance_tasks")
+}
+
+model EquipmentSnapshot {
+  tenantId        String   @map("tenant_id") @db.Uuid
+  equipmentId     String   @map("equipment_id") @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  customerSiteId  String?  @map("customer_site_id") @db.Uuid
+  snapshotVersion Int      @map("snapshot_version")
+  changedAt       DateTime @map("changed_at") @db.Timestamptz(6)
+
+  @@id([tenantId, equipmentId])
+  @@map("equipment_snapshots")
+}
+
+model MaintenanceHistory {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String          @map("tenant_id") @db.Uuid
+  planId        String          @map("plan_id") @db.Uuid
+  taskId        String?         @map("task_id") @db.Uuid
+  eventType     String          @map("event_type") @db.VarChar(60)
+  actorId       String?         @map("actor_id") @db.Uuid
+  actorRoles    String[]        @default([]) @map("actor_roles")
+  sourceEventId String?         @map("source_event_id") @db.Uuid
+  changes       Json
+  context       Json
+  occurredAt    DateTime        @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  recordedAt    DateTime        @default(now()) @map("recorded_at") @db.Timestamptz(6)
+  plan          MaintenancePlan @relation(fields: [tenantId, planId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_history_plan_fkey")
+
+  @@index([tenantId, planId, occurredAt(sort: Desc)])
+  @@index([tenantId, taskId, occurredAt(sort: Desc)])
+  @@map("maintenance_history")
+}
+
+model MaintenanceWorkOrderLink {
+  workOrderId String          @id @map("work_order_id") @db.Uuid
+  tenantId    String          @map("tenant_id") @db.Uuid
+  taskId      String          @map("task_id") @db.Uuid
+  state       String          @db.VarChar(20)
+  occurredAt  DateTime        @map("occurred_at") @db.Timestamptz(6)
+  task        MaintenanceTask @relation(fields: [tenantId, taskId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([tenantId, taskId])
+  @@map("maintenance_work_order_links")
+}
+
+model MaintenanceReplacementRequest {
+  requestId              String          @id @map("request_id") @db.Uuid
+  tenantId               String          @map("tenant_id") @db.Uuid
+  taskId                 String          @map("task_id") @db.Uuid
+  previousWorkOrderId    String          @map("previous_work_order_id") @db.Uuid
+  replacementWorkOrderId String          @unique @map("replacement_work_order_id") @db.Uuid
+  requestedBy            String          @map("requested_by") @db.Uuid
+  status                 String          @default("PENDING") @db.VarChar(20)
+  createdAt              DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  task                   MaintenanceTask @relation(fields: [tenantId, taskId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([tenantId, taskId])
+  @@map("maintenance_replacement_requests")
+}
+
+/// Transactional outbox; id is the event id sent to consumers.
+/// status: PENDING | PUBLISHED | FAILED.
+model OutboxEvent {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String?   @map("tenant_id") @db.Uuid
+  aggregateType String    @map("aggregate_type") @db.VarChar(50)
+  aggregateId   String    @map("aggregate_id") @db.Uuid
+  eventType     String    @map("event_type") @db.VarChar(100)
+  eventVersion  Int       @default(1) @map("event_version") @db.SmallInt
+  payload       Json
+  status        String    @default("PENDING") @db.VarChar(20)
+  attemptCount  Int       @default(0) @map("attempt_count")
+  lastError     String?   @map("last_error")
+  availableAt   DateTime  @default(now()) @map("available_at") @db.Timestamptz(6)
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+
+  @@map("outbox_events")
+}
+
+/// Inbox for idempotent event consumers.
+model ProcessedEvent {
+  eventId     String   @map("event_id") @db.Uuid
+  consumer    String   @db.VarChar(100)
+  eventType   String   @map("event_type") @db.VarChar(100)
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+
+  @@id([eventId, consumer])
+  @@map("processed_events")
+}
+
+model ModelMaintenanceRevision {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  modelId   String   @map("model_id") @db.Uuid
+  revision  Int
+  version   Int      @default(1)
+  status    String   @default("DRAFT") @db.VarChar(20)
+  isDefault Boolean  @default(false) @map("is_default")
+  body      Json
+  createdBy String   @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, modelId, revision])
+  @@unique([tenantId, id])
+  @@map("model_maintenance_revisions")
+}
+
+model MaintenanceSetupGroup {
+  plans          MaintenancePlan[]
+  tenantId       String            @map("tenant_id") @db.Uuid
+  registrationId String            @map("registration_id") @db.Uuid
+  equipmentId    String            @map("equipment_id") @db.Uuid
+  inputHash      String            @map("input_hash") @db.Char(64)
+  receipt        Json
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([tenantId, registrationId])
+  @@map("maintenance_setup_groups")
+}
+
+model ModelPolicyAudit {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  modelId    String   @map("model_id") @db.Uuid
+  revisionId String   @map("revision_id") @db.Uuid
+  actorId    String   @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(20)
+  payload    Json
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([tenantId, modelId, createdAt])
+  @@map("model_policy_audit")
+}

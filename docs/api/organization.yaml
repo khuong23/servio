@@ -1,0 +1,4692 @@
+openapi: 3.1.0
+info:
+  title: Servio · organization
+  version: 1.0.0
+  description: |
+    ### Cấu trúc doanh nghiệp
+    Tenant quản lý chi nhánh, gói thuê bao và khách hàng. Chi nhánh phụ trách người dùng nội bộ. Cơ sở thuộc khách hàng và xác định phạm vi truy cập thiết bị. Dùng `/staff/me/company` và `/staff/me/branch` để lấy ngữ cảnh nhân viên.
+
+    ### Thành viên cơ sở
+    Tra cứu tư cách thành viên qua `/site-members/self`. Quản trị khách hàng có thể quản lý theo doanh nghiệp. Quản lý cơ sở thao tác tại địa điểm được giao. Kiểm tra ngữ cảnh qua `/site-members/{site}/admin-context` trước khi mời hoặc duyệt thành viên.
+servers:
+  - url: /api/organization
+security:
+  - bearer: []
+paths:
+  /site-members/company:
+    get:
+      summary: Read company information for the current member or site manager
+      x-site-manager-permission: customer_site:read_self
+      description: A site manager uses customer_site:read_self and a live assignment instead of site_member:self.
+      x-permissions:
+        - site_member:self
+      responses:
+        "200":
+          description: Company name only
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - name
+                properties:
+                  name:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/self:
+    get:
+      summary: List the current member’s site grants and statuses
+      x-permissions:
+        - site_member:self
+      responses:
+        "200":
+          description: All membership states at active sites. Only ACTIVE grants access.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteMemberAccess"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/{site}/admin-context:
+    get:
+      summary: Read site context for customer administration
+      parameters:
+        - in: path
+          name: site
+          required: true
+          schema:
+            type: string
+            format: uuid
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "200":
+          description: Admin and active site
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - fullName
+                  - customerSite
+                properties:
+                  fullName:
+                    type: string
+                  customerSite:
+                    type: object
+                    required:
+                      - id
+                      - name
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      name:
+                        type: string
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/directory:
+    get:
+      summary: List personnel grouped by current site memberships
+      description: Customer Admin sees the customer directory. Site Manager sees only the assigned site and people
+        there. Each employee can have several active site links.
+      x-permissions:
+        - site_member:manage
+      responses:
+        "200":
+          description: Sites and accounts with active site links
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - sites
+                  - items
+                properties:
+                  sites:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        name:
+                          type: string
+                        status:
+                          type: string
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        fullName:
+                          type: string
+                        email:
+                          type: string
+                          format: email
+                        status:
+                          type: string
+                        userType:
+                          type: string
+                        roles:
+                          type: array
+                          items:
+                            type: string
+                        sites:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id:
+                                type:
+                                  - string
+                                  - "null"
+                                description: Site membership ID or null for managers
+                              customerSiteId:
+                                type: string
+                                format: uuid
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/{site}/invite:
+    post:
+      summary: Invite a new CUSTOMER_USER at an active site
+      description: Customer Admin chooses a customer site. Site Manager can only invite at the currently assigned
+        site. Use add for an existing active employee.
+      parameters:
+        - in: path
+          name: site
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - fullName
+              properties:
+                email:
+                  type: string
+                  maxLength: 255
+                  format: email
+                fullName:
+                  type: string
+                  minLength: 1
+                  maxLength: 150
+              additionalProperties: false
+      x-permissions:
+        - site_member:manage
+      responses:
+        "201":
+          description: Invitation created and linked to site
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activationToken:
+                    type: string
+                    description: Only exposed in configured development environments
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "409":
+          description: Email or membership conflict
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/{site}/add:
+    post:
+      summary: Grant access by email to an active CUSTOMER_USER of the same customer
+      parameters:
+        - in: path
+          name: site
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+              properties:
+                email:
+                  type: string
+                  maxLength: 255
+                  format: email
+              additionalProperties: false
+      x-permissions:
+        - site_member:manage
+      responses:
+        "201":
+          description: Access granted, including explicit reinstatement
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ACTIVE
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/{site}:
+    get:
+      summary: List members as the assigned Site Manager or owning Customer Admin
+      parameters:
+        - in: path
+          name: site
+          required: true
+          schema:
+            type: string
+            format: uuid
+      x-permissions:
+        - site_member:manage
+      responses:
+        "200":
+          description: Membership rows ordered by updatedAt descending
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SiteMemberRow"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-members/{site}/{id}/decision:
+    post:
+      summary: Revoke active site membership
+      parameters:
+        - in: path
+          name: site
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                    - REVOKED
+              additionalProperties: false
+      description: Use the site membership row id from the site list.
+      x-permissions:
+        - site_member:manage
+      responses:
+        "201":
+          description: Applied decision
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - REVOKED
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "409":
+          description: No matching row in the expected state. Only ACTIVE rows can be revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /sites/{siteId}/manager:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      summary: Read the site manager and revision
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "200":
+          description: Site status and current manager, if assigned
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - manager
+                properties:
+                  status:
+                    $ref: "#/components/schemas/ActiveStatus"
+                  manager:
+                    oneOf:
+                      - type: object
+                        required:
+                          - userId
+                          - revision
+                        properties:
+                          userId:
+                            type: string
+                            format: uuid
+                          revision:
+                            type: integer
+                            minimum: 1
+                      - type: "null"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+    put:
+      summary: Assign or replace a manager
+      description: For an empty site send userId alone. To replace the current manager also send expectedUserId and
+        revision from GET. A replacement requires a new manager. Both accounts keep their roles.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - userId
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+                expectedUserId:
+                  type: string
+                  format: uuid
+                revision:
+                  type: integer
+                  minimum: 1
+              additionalProperties: false
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "200":
+          description: Current assignment, also returned when assigning the same manager again
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteManagerAssignment"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "409":
+          description: Site inactive, stale assignment or manager unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /internal/my/site-assignment:
+    get:
+      summary: Verify the active site manager
+      tags:
+        - Internal
+      x-permissions:
+        - customer_site:read_self
+      responses:
+        "200":
+          description: Live assignment matching the session revision
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SiteManagerAssignment"
+                  - type: object
+                    required:
+                      - fullName
+                      - customerSite
+                    properties:
+                      fullName:
+                        type: string
+                      customerSite:
+                        type: object
+                        required:
+                          - name
+                        properties:
+                          name:
+                            type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /staff/me/company:
+    get:
+      summary: Read only the display name of the company from the staff session
+      x-permissions:
+        - branch:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Current tenant display name
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - name
+                properties:
+                  name:
+                    type: string
+        "403":
+          description: Tenant staff required
+        "404":
+          description: Company not found
+  /staff/me/company/profile:
+    get:
+      summary: Read the business profile of the signed-in Tenant Admin's own company
+      x-permissions:
+        - branch:manage
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Company from the current staff session
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - id
+                  - code
+                  - name
+                  - status
+                  - legalName
+                  - taxCode
+                  - address
+                  - email
+                  - phone
+                  - contactName
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  code:
+                    type: string
+                  name:
+                    type: string
+                  status:
+                    type: string
+                    enum:
+                      - ACTIVE
+                      - SUSPENDED
+                      - DISABLED
+                  legalName:
+                    type:
+                      - string
+                      - "null"
+                  taxCode:
+                    type:
+                      - string
+                      - "null"
+                  address:
+                    type:
+                      - string
+                      - "null"
+                  email:
+                    type:
+                      - string
+                      - "null"
+                  phone:
+                    type:
+                      - string
+                      - "null"
+                  contactName:
+                    type:
+                      - string
+                      - "null"
+        "403":
+          description: Tenant Admin required
+        "404":
+          description: Company not found
+  /staff/me/branch:
+    get:
+      summary: Read the caller's active primary branch
+      x-permissions:
+        - branch:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Live Organization membership; branch is null if missing or inactive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffBranchContext"
+  /staff/{userId}/branch:
+    get:
+      summary: Tenant Admin reads a staff member's primary branch
+      x-permissions:
+        - branch:manage
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Same-tenant branch context, with null for missing membership
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffBranchContext"
+  /internal/staff-branch:
+    get:
+      summary: Resolve the caller's branch for service authorization
+      x-permissions:
+        - branch:read
+      responses:
+        "200":
+          description: Same contract as /staff/me/branch; Gateway blocks internal paths
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffBranchContext"
+  /internal/staff/{userId}/branch:
+    get:
+      summary: Validate the primary branch of a technician account
+      x-permissions:
+        - technician:manage
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Same-tenant staff branch context
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffBranchContext"
+  /staff/primary-assignments:
+    get:
+      summary: List users with a primary branch that is active in the caller's tenant
+      x-permissions:
+        - branch:manage
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Staff assignments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    userId:
+                      type: string
+                      format: uuid
+  /tenant-contracts:
+    get:
+      summary: List current contract versions on the platform
+      x-permissions:
+        - tenant:read
+      x-user-types:
+        - PLATFORM_STAFF
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - UPCOMING
+              - ACTIVE
+              - EXPIRING
+              - EXPIRED
+              - TERMINATED
+          description: EXPIRING includes active contracts ending within the next 30 days in Vietnam.
+      responses:
+        "200":
+          description: Page of contracts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TenantContract"
+  /tenants/{tenantId}/contracts:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List current contract versions for a tenant
+      x-permissions:
+        - tenant:read
+      x-user-types:
+        - PLATFORM_STAFF
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum:
+              - UPCOMING
+              - ACTIVE
+              - EXPIRING
+              - EXPIRED
+              - TERMINATED
+          description: EXPIRING includes active contracts ending within the next 30 days in Vietnam.
+      responses:
+        "200":
+          description: Page of contracts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/TenantContract"
+    post:
+      summary: Record a platform contract
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTenantContract"
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/CreateTenantContract"
+                - type: object
+                  properties:
+                    file:
+                      type: string
+                      format: binary
+                      description: Optional PDF up to 2 MiB
+      responses:
+        "201":
+          description: Contract version recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantContract"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /tenants/{tenantId}/contracts/{id}/history:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List versions of the given contract, most recent first
+      x-permissions:
+        - tenant:read
+      x-user-types:
+        - PLATFORM_STAFF
+      responses:
+        "200":
+          description: Contract history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TenantContract"
+  /tenants/{tenantId}/contracts/{id}/renew:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Extend the current contract and record a new version
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenewTenantContract"
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/RenewTenantContract"
+                - type: object
+                  properties:
+                    file:
+                      type: string
+                      format: binary
+                      description: Optional replacement PDF up to 2 MiB
+      responses:
+        "201":
+          description: Contract version recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantContract"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /tenants/{tenantId}/contracts/{id}/terminate:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Record termination as a new contract version
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reason
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        "201":
+          description: Contract version recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantContract"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /tenants/{tenantId}/contracts/{id}/attachment:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Download the PDF belonging to a contract version
+      x-permissions:
+        - tenant:read
+      x-user-types:
+        - PLATFORM_STAFF
+      responses:
+        "200":
+          description: Contract file
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /tenants:
+    get:
+      tags:
+        - Tenants
+      summary: List tenants
+      x-permissions:
+        - tenant:read
+      x-user-types:
+        - PLATFORM_STAFF
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Q"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TenantStatus"
+      responses:
+        "200":
+          description: Page of tenants
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Tenant"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags:
+        - Tenants
+      summary: Create a tenant
+      description: Writes `TenantCreated` to the outbox in the same transaction.
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      x-events:
+        - TenantCreated.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTenant"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /tenants/{tenantId}:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      tags:
+        - Tenants
+      summary: Get a tenant
+      x-permissions:
+        - tenant:read
+      x-user-types:
+        - PLATFORM_STAFF
+      responses:
+        "200":
+          description: Tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Tenants
+      summary: Update the vendor profile and informational plan
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  maxLength: 200
+                legalName:
+                  type:
+                    - string
+                    - "null"
+                  maxLength: 200
+                taxCode:
+                  type:
+                    - string
+                    - "null"
+                  maxLength: 30
+                address:
+                  type:
+                    - string
+                    - "null"
+                  maxLength: 500
+                email:
+                  type:
+                    - string
+                    - "null"
+                  format: email
+                  maxLength: 255
+                phone:
+                  type:
+                    - string
+                    - "null"
+                  maxLength: 30
+                contactName:
+                  type:
+                    - string
+                    - "null"
+                  maxLength: 150
+                plan:
+                  type: string
+                  maxLength: 50
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /tenants/{tenantId}/status:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    post:
+      tags:
+        - Tenants
+      summary: Suspend, re-activate or disable a tenant
+      description: |-
+        Writes `TenantStatusChanged`; Identity then refuses logins and refreshes
+        of that tenant (tenant_directory). Changing to the current status is
+        409 INVALID_STATE_TRANSITION. `reason` is written to the service log
+        (no column keeps it).
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      x-events:
+        - TenantStatusChanged.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - status
+              properties:
+                status:
+                  $ref: "#/components/schemas/TenantStatus"
+                reason:
+                  type: string
+                  maxLength: 1000
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /staff-invitations/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Revoke an employee invitation and clear branch assignments
+      description: Tenant Admin only. Revokes the pending account through Identity and deletes its branch assignments.
+        The request may be retried if cleanup is interrupted.
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+        - branch:manage
+      responses:
+        "204":
+          description: Invitation revoked and branch assignments removed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /branches:
+    get:
+      tags:
+        - Branches
+      summary: List internal branches of the tenant
+      x-permissions:
+        - branch:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Q"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ActiveStatus"
+      responses:
+        "200":
+          description: Page of branches
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Branch"
+    post:
+      tags:
+        - Branches
+      summary: Create a branch
+      x-permissions:
+        - branch:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /branches/{branchId}:
+    parameters:
+      - $ref: "#/components/parameters/BranchId"
+    get:
+      tags:
+        - Branches
+      summary: Get a branch
+      x-permissions:
+        - branch:read
+      responses:
+        "200":
+          description: Branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Branches
+      summary: Update a branch (including status ACTIVE/INACTIVE)
+      x-permissions:
+        - branch:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchPatch"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+    delete:
+      tags:
+        - Branches
+      summary: Soft-delete a branch
+      x-permissions:
+        - branch:manage
+      responses:
+        "204":
+          description: Deleted
+        "409":
+          description: BRANCH_IN_USE — still default branch of a site or has user assignments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /branches/{branchId}/users:
+    parameters:
+      - $ref: "#/components/parameters/BranchId"
+    get:
+      tags:
+        - Branches
+      summary: Staff assigned to the branch
+      x-permissions:
+        - user:read
+      responses:
+        "200":
+          description: Assignments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/BranchUserAssignment"
+    post:
+      tags:
+        - Branches
+      summary: Assign a TENANT_STAFF account to the branch
+      description: |-
+        The user is validated through Identity (TENANT_STAFF, same tenant). At
+        most one primary branch per user: `isPrimary: true` moves the flag from
+        the user's previous primary branch. Assigning again updates `isPrimary`.
+      x-permissions:
+        - branch:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+                isPrimary:
+                  type: boolean
+                  default: false
+      responses:
+        "201":
+          description: Assigned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchUserAssignment"
+        "422":
+          description: USER_NOT_TENANT_STAFF, or USER_NOT_FOUND in the caller's tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /branches/{branchId}/users/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/BranchId"
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags:
+        - Branches
+      summary: Remove a staff account from the branch
+      x-permissions:
+        - branch:manage
+      responses:
+        "204":
+          description: Removed
+        "404":
+          description: ASSIGNMENT_NOT_FOUND or BRANCH_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /customers:
+    get:
+      tags:
+        - Customers
+      summary: List customers
+      description: A CUSTOMER account only gets its own customer.
+      x-permissions:
+        - customer:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Q"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ActiveStatus"
+      responses:
+        "200":
+          description: Page of customers
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Customer"
+    post:
+      tags:
+        - Customers
+      summary: Create a customer
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomerInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /customers/{customerId}:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags:
+        - Customers
+      summary: Get a customer
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Customer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Customers
+      summary: Update a customer
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomerPatch"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+    delete:
+      tags:
+        - Customers
+      summary: Soft-delete a customer
+      description: Its sites, locations and contacts are no longer returned either.
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "204":
+          description: Deleted
+  /customers/{customerId}/import-sites:
+    parameters:
+      - in: path
+        name: customerId
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Create a site from an equipment workbook without manager assignment
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - code
+                - name
+                - address
+              properties:
+                code:
+                  type: string
+                  minLength: 1
+                  maxLength: 50
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 150
+                address:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSite"
+  /sites/{siteId}/import-locations:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    post:
+      summary: Create a location from an equipment workbook
+      description: BUILDING → FLOOR → AREA → ROOM. Levels may be skipped.
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocationInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Location"
+  /customers/{customerId}/sites:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags:
+        - Sites and locations
+      summary: Sites of a customer
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Sites
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CustomerSite"
+    post:
+      tags:
+        - Sites and locations
+      summary: Create a site
+      x-permissions:
+        - customer_site:manage
+      x-user-types:
+        - CUSTOMER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomerSiteInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSite"
+        "422":
+          description: BRANCH_NOT_FOUND — default servicing branch is not a branch of the tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /sites/{siteId}:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      tags:
+        - Sites and locations
+      summary: Get a site
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Site
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSite"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Sites and locations
+      summary: Update a site
+      x-permissions:
+        - customer:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      description: Tenant Admin may only set defaultServicingBranchId. Customer Admin may edit their own sites except
+        routing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomerSitePatch"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSite"
+  /sites/{siteId}/locations:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      tags:
+        - Sites and locations
+      summary: Location tree of a site (flat list with parentId)
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Locations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Location"
+  /locations/{locationId}:
+    parameters:
+      - name: locationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags:
+        - Sites and locations
+      summary: Update or move a location
+      description: Parent and children must respect BUILDING → FLOOR → AREA → ROOM. Levels may be skipped.
+      x-permissions:
+        - customer_location:manage
+      x-user-types:
+        - CUSTOMER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocationPatch"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Location"
+        "422":
+          description: LOCATION_CYCLE, PARENT_NOT_IN_SITE, PARENT_INACTIVE or LOCATION_HIERARCHY
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /customers/{customerId}/contacts:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags:
+        - Contacts
+      summary: Contacts of a customer
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Contacts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Contact"
+    post:
+      tags:
+        - Contacts
+      summary: Create a contact (setting isPrimary moves the primary flag)
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ContactInput"
+                - required:
+                    - name
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contact"
+        "422":
+          description: SITE_NOT_OF_CUSTOMER — customerSiteId is not a live site of this customer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /contacts/{contactId}:
+    parameters:
+      - name: contactId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags:
+        - Contacts
+      summary: Update a contact
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContactInput"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contact"
+        "422":
+          description: SITE_NOT_OF_CUSTOMER
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags:
+        - Contacts
+      summary: Soft-delete a contact
+      x-permissions:
+        - customer:manage
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "204":
+          description: Deleted
+  /customers/{customerId}/representatives:
+    parameters:
+      - name: customerId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Check customer handover representative readiness
+      x-permissions:
+        - customer:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Active membership with an active account and the handover response permission makes the customer
+            ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - customer
+                  - ready
+                  - representatives
+                properties:
+                  customer:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      code:
+                        type: string
+                      name:
+                        type: string
+                      status:
+                        $ref: "#/components/schemas/ActiveStatus"
+                  ready:
+                    type: boolean
+                  representatives:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UserSnapshot"
+    post:
+      summary: Link a handover representative to the customer
+      description: A replay reuses the membership. An account already linked to a different customer returns a conflict.
+      x-permissions:
+        - user:manage
+        - role:assign
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - userId
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Active membership
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /customers/{customerId}/branch-directory:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags:
+        - Sites and locations
+      summary: List sites for the customer portal branch directory
+      description: Customer Admin sees every site. Customer User uses /site-members/self for membership status and
+        granted sites.
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Sites in the caller's directory
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CustomerSite"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /sites/{siteId}/users:
+    parameters:
+      - name: siteId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags:
+        - Memberships
+      summary: List employee accounts linked to a site of the caller's customer
+      description: Customer Admin only. Includes pending accounts with an active membership.
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - user:read
+      responses:
+        "200":
+          description: Employees of the site
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required:
+                    - id
+                    - fullName
+                    - email
+                    - status
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    fullName:
+                      type: string
+                    email:
+                      type: string
+                      format: email
+                    status:
+                      type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Branch employee data is unavailable (CUSTOMER_SITE_MEMBERSHIPS_UNAVAILABLE when the database schema
+            is outdated).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /customers/{customerId}/memberships:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags:
+        - Memberships
+      summary: CUSTOMER accounts linked to the customer
+      description: |-
+        Tenant Admin for any customer; Customer Admin only for its own
+        customer (another customer → 404).
+      x-permissions:
+        - user:read
+      responses:
+        "200":
+          description: Memberships
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Membership"
+    post:
+      tags:
+        - Memberships
+      summary: Link a CUSTOMER account to the customer
+      description: >-
+        The user is validated through Identity (CUSTOMER, same tenant). An
+
+        account belongs to one customer; linking it again moves it (Tenant
+
+        Admin) or re-activates it. Linking an already active account changes
+
+        nothing and writes no event.
+
+        Writes `CustomerMembershipChanged`.
+
+
+        Tenant Admin: any customer of the tenant. Customer Admin:
+
+        only its own customer (another customer → 404), only accounts whose
+
+        roles it may assign (CUSTOMER_USER), and never an account linked to
+
+        another customer (409 USER_LINKED_TO_OTHER_CUSTOMER). Optional customerSiteId
+
+        sets an initial site for CUSTOMER_USER. Additional grants use /site-members/{site}/add. A different
+        existing
+
+        site returns 409 USER_LINKED_TO_OTHER_SITE. Omission preserves an existing site assignment.
+      x-permissions:
+        - user:manage
+      x-events:
+        - CustomerMembershipChanged.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+                customerSiteId:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Linked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Membership"
+        "403":
+          description: ROLE_NOT_ASSIGNABLE — a Customer Admin linking an account that is not only CUSTOMER_USER
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: USER_LINKED_TO_OTHER_CUSTOMER or USER_LINKED_TO_OTHER_SITE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: USER_NOT_CUSTOMER_ACCOUNT, or USER_NOT_FOUND in the caller's tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /memberships/{membershipId}/status:
+    parameters:
+      - name: membershipId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags:
+        - Memberships
+      summary: Activate or deactivate a membership
+      description: Same scope rules as linking (Customer Admin only for CUSTOMER_USER accounts of its own customer).
+      x-permissions:
+        - user:manage
+      x-events:
+        - CustomerMembershipChanged.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - status
+              properties:
+                status:
+                  $ref: "#/components/schemas/ActiveStatus"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Membership"
+        "403":
+          description: ROLE_NOT_ASSIGNABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: MEMBERSHIP_NOT_FOUND (also another customer's membership for a Customer Admin)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: INVALID_STATE_TRANSITION — already in that status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/branches/{branchId}/equipment-sites:
+    parameters:
+      - $ref: "#/components/parameters/BranchId"
+    get:
+      tags:
+        - Internal
+      summary: Resolve site routing for the caller's active primary branch
+      x-permissions:
+        - equipment:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Site IDs assigned to this branch and sites without a default servicing branch
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - assigned
+                  - unassigned
+                properties:
+                  assigned:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+                  unassigned:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+        "404":
+          description: Branch outside the active staff assignment
+  /internal/branches/{branchId}:
+    parameters:
+      - $ref: "#/components/parameters/BranchId"
+    get:
+      tags:
+        - Internal
+      summary: Existence and status of a branch in the caller's tenant
+      description: Used by Work Order to validate a technician's `branchId` (404 when not in the tenant or deleted).
+      x-permissions:
+        - branch:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Branch reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchRef"
+        "404":
+          description: BRANCH_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/display-names/customers:
+    get:
+      tags:
+        - Internal
+      summary: Batch display names for customers visible to the caller
+      description: Presentation lookup only; ids are restricted to the caller's tenant/customer scope. Maximum 100 IDs.
+      x-permissions:
+        - customer:read
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+      responses:
+        "200":
+          description: Customers found within caller scope
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OrganizationDisplayName"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /lookups/batch:
+    post:
+      tags:
+        - Customers
+      summary: Resolve Organization business codes for an import batch
+      description: |-
+        Resolves customer, site, location and contact codes in one request.
+        Results are restricted to the verified tenant and, for CUSTOMER
+        principals, their customer. Unknown or out-of-scope codes are omitted;
+        a caller can distinguish missing references from multiple matches.
+        There is no 50-row business limit. Callers should batch according to
+        measured transport and memory limits. The route is available through
+        the Gateway and never accepts tenantId or customerId as scope parameters.
+      x-permissions:
+        - customer:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchBusinessCodeLookup"
+      responses:
+        "200":
+          description: Matching business records only
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchBusinessCodeLookupResult"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/display-names/sites:
+    get:
+      tags:
+        - Internal
+      summary: Batch display names and addresses for sites visible to the caller
+      description: Presentation lookup only; ids are restricted to the caller's tenant/customer scope. Maximum 100 IDs.
+      x-permissions:
+        - customer:read
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+      responses:
+        "200":
+          description: Sites found within caller scope
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OrganizationDisplayName"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/display-names/locations:
+    get:
+      tags:
+        - Internal
+      summary: Batch display names for locations visible to the caller
+      description: Presentation lookup only; ids are restricted to the caller's tenant/customer scope. Maximum 100 IDs.
+      x-permissions:
+        - customer:read
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items:
+              type: string
+              format: uuid
+      responses:
+        "200":
+          description: Locations found within caller scope
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OrganizationDisplayName"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/customers/{customerId}:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags:
+        - Internal
+      summary: Existence and status of a customer in the caller's tenant
+      description: Used by Asset and Service Request to validate `customerId` (404 when not in the tenant or deleted).
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Customer reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerRef"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /internal/customers/{customerId}/sites/{siteId}:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+      - $ref: "#/components/parameters/SiteId"
+      - name: locationId
+        in: query
+        description: Also check that this location belongs to the site.
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags:
+        - Internal
+      summary: Validate that a site (and optionally a location) belongs to the customer
+      x-permissions:
+        - customer:read
+      responses:
+        "200":
+          description: Site reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteRef"
+        "404":
+          description: CUSTOMER_NOT_FOUND, SITE_NOT_FOUND or LOCATION_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /internal/display-names/branches:
+    get:
+      tags:
+        - Organization
+      summary: Branch names for TENANT_STAFF with branch:read
+      parameters:
+        - $ref: "#/components/parameters/Ids"
+      responses:
+        "200":
+          $ref: "#/components/responses/Names"
+        "400":
+          description: Invalid batch
+        "401":
+          description: Missing or invalid JWT
+        "403":
+          description: Existing branch lookup authorization denied
+  /public/plans:
+    get:
+      security: []
+      summary: Active catalogue whitelist without tenant counts or contract data
+      parameters:
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - in: query
+          name: pageSize
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Page of id/code/name/description/monthlyPrice/equipmentLimit/userLimit/branchLimit
+  /public/subscription-requests:
+    post:
+      security: []
+      summary: Nonbinding intake; same UUID key and payload return the same reference
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicRequest"
+      responses:
+        "201":
+          description: Recorded without tenant/account/contract creation
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - accepted
+                  - reference
+                properties:
+                  accepted:
+                    type: boolean
+                    enum:
+                      - true
+                  reference:
+                    type: string
+                    maxLength: 30
+        "400":
+          description: Invalid DTO or missing UUID key
+        "409":
+          description: Same key with different payload
+        "413":
+          description: Parsed form JSON exceeds 32 KiB at Gateway
+        "422":
+          description: Inactive plan or text validation
+        "429":
+          description: More than 5 POST per 10 minutes per ingress IP
+  /platform/subscription-requests:
+    get:
+      summary: Platform Admin private list; filter before pagination; global status summary
+      parameters:
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+        - in: query
+          name: pageSize
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - in: query
+          name: q
+          schema:
+            type: string
+            maxLength: 100
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum:
+              - PENDING
+              - PROCESSING
+              - APPROVED
+              - REJECTED
+        - in: query
+          name: planId
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: from
+          schema:
+            type: string
+            format: date-time
+        - in: query
+          name: to
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Page with private summary projection and global status counts
+        "401":
+          description: Authentication required
+        "403":
+          description: Requires PLATFORM_STAFF and tenant read permission
+  /platform/subscription-requests/attention:
+    get:
+      summary: Lightweight PENDING/PROCESSING queue, oldest first
+      parameters:
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - in: query
+          name: pageSize
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Page of id/reference/legalName/status/createdAt, no contact details
+  /platform/subscription-requests/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Private original and verified snapshots, excluding key/fingerprint/lease
+      responses:
+        "200":
+          description: Request with consent/version/status and tenant/contract/invitation links
+        "404":
+          description: Request not found
+    patch:
+      summary: Save separate verified snapshot using version; original is immutable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewRequest"
+      responses:
+        "200":
+          description: Updated request in PROCESSING
+        "409":
+          description: Stale version or terminal request
+  /platform/subscription-requests/{id}/approve:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Atomically create tenant/contract/period/outbox/audit, then invite after commit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveRequest"
+      responses:
+        "201":
+          description: Approved request; QUEUED invitation is not SMTP delivered
+        "409":
+          description: Duplicate tenant/tax/email, stale request/plan or changed approval payload
+        "422":
+          description: Invalid contract, inactive plan, PDF or confirmations; no partial tenant
+  /platform/subscription-requests/{id}/reject:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Terminal rejection with nonempty reason and version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - version
+                - reason
+              properties:
+                version:
+                  type: integer
+                  minimum: 1
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        "201":
+          description: Rejected request without provisioning
+        "409":
+          description: Stale version or terminal request
+  /platform/subscription-requests/{id}/invitation:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Reconcile/retry after APPROVED; never recreate tenant or contract
+      responses:
+        "201":
+          description: Checkpoint result; Identity delivery/activation remain separate
+        "409":
+          description: Not approved or another lease in progress
+  /platform/plans:
+    get:
+      summary: q, active=true/false, page/pageSize (tối đa 100); danh mục + số tenant đang dùng
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+    post:
+      summary: code, name, description?, monthlyPrice, equipmentLimit, userLimit, branchLimit, active
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: PlanDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/plans/{id}:
+    patch:
+      summary: cùng dữ liệu + version bắt buộc khớp; code immutable; tăng version; không hard delete
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: PlanDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/tenants/{id}/subscription:
+    get:
+      summary: state, current, next, candidates non-primary; snapshot lịch hiện tại độc lập revision pháp lý
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /platform/tenants/{id}/periods/{periodId}/primary:
+    post:
+      summary: reason; khóa tenant, kiểm tra overlap, audit
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: periodId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: PrimaryPeriodDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/tenants/{id}/contracts/{revisionId}/confirm-terms:
+    post:
+      summary: RenewContractDto dạng JSON, reason và planId; giữ nguyên ngày pháp lý, chỉ bổ sung khi chưa có kỳ
+        thương mại
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: revisionId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: RenewContractDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/usage:
+    get:
+      summary: q, tenantId, status, planId, quota, page/pageSize; count, breakdown, quota, failures, summary,
+        coverage, asOf/readAt
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /platform/attention:
+    get:
+      summary: cùng projection usage toàn tập tối đa 1000 tenant, cho cache chuông; lỗi cap không truncate
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /platform/audit-logs:
+    get:
+      summary: tenantId?, actorId?, action?, from?/to? ISO UTC, cursor?, pageSize (1–100); items, hasMore, nextCursor,
+        incomplete, asOf
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /branches/{id}/impact:
+    get:
+      summary: Phạm vi ảnh hưởng của chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /branches/{id}/transfer/{target}:
+    post:
+      summary: Chuyển các cơ sở phụ trách
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: target
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /branches/review/staff:
+    get:
+      summary: Nhân sự chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+        - user:read
+  /branches/review/events:
+    get:
+      summary: Nhật ký hoạt động
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /branches/review/events/{userId}:
+    get:
+      summary: Nhật ký theo nhân viên
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /branches/review/invitations:
+    get:
+      summary: Lời mời nhân viên
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+        - user:read
+  /branches/me/primary:
+    get:
+      summary: Chi nhánh chính
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:read
+  /branches/{id}/sites:
+    get:
+      summary: Cơ sở phụ trách
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - customer:read
+  /branches/review/primary/{id}:
+    get:
+      summary: Thông tin chi nhánh chính
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /branches/review/staff/{id}:
+    get:
+      summary: Trách nhiệm của nhân viên
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /internal/equipment-branches/{branchId}:
+    get:
+      summary: Kiểm tra chi nhánh của thiết bị
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: branchId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - equipment:read
+  /internal/my/customer-membership:
+    get:
+      summary: Quyền thành viên của khách hàng
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - equipment:read
+  /platform/tenant-labels:
+    get:
+      summary: Tra cứu tên doanh nghiệp
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /platform/filter-options/{kind}/{id}:
+    get:
+      summary: Nhãn của giá trị bộ lọc
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /subscription:
+    get:
+      summary: Thông tin thuê bao
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+  /subscription/upgrade-requests:
+    get:
+      summary: Lịch sử đề xuất nâng cấp
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+    post:
+      summary: Gửi đề xuất nâng cấp
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+      requestBody:
+        description: CreateUpgradeDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /subscription/upgrade-requests/{id}/cancel:
+    post:
+      summary: Hủy đề xuất nâng cấp
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+      requestBody:
+        description: CancelUpgradeDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/upgrade-requests:
+    get:
+      summary: Danh sách đề xuất nâng cấp
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /platform/upgrade-requests/{id}/review:
+    post:
+      summary: Xét đề xuất nâng cấp
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: ReviewUpgradeDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/upgrade-requests/{id}/apply:
+    post:
+      summary: Áp dụng nâng cấp thuê bao
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: ApplyUpgradeDto
+        content:
+          application/json:
+            schema:
+              type: object
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Unauthorized:
+      description: Missing or invalid access token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: FORBIDDEN / TENANT_SCOPE_REQUIRED / CUSTOMER_SCOPE_MISSING
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SiteResourceNotFound:
+      description: Resource not found in the current scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SiteUnavailable:
+      description: Required service unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InvalidSiteInput:
+      description: Invalid input or UUID (VALIDATION_FAILED or BAD_REQUEST)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: UNIQUE_VIOLATION (e.g. duplicate code) or INVALID_STATE_TRANSITION
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Not found or outside the caller's scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ValidationFailed:
+      description: VALIDATION_FAILED
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Names:
+      description: Only matching authorized references; missing IDs are omitted and ordering is unspecified
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/DisplayName"
+  schemas:
+    SiteMemberAccess:
+      type: object
+      required:
+        - userId
+        - fullName
+        - tenantId
+        - customerId
+        - sites
+      properties:
+        userId:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        tenantId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        sites:
+          type: array
+          items:
+            $ref: "#/components/schemas/MemberSiteGrant"
+    SiteMemberRow:
+      type: object
+      required:
+        - id
+        - fullName
+        - status
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        status:
+          type: string
+          enum:
+            - ACTIVE
+            - REVOKED
+        updatedAt:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details: {}
+    ActiveStatus:
+      type: string
+      enum:
+        - ACTIVE
+        - INACTIVE
+    SiteManagerAssignment:
+      type: object
+      required:
+        - id
+        - tenantId
+        - customerId
+        - customerSiteId
+        - userId
+        - membershipKind
+        - status
+        - revision
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerSiteId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        membershipKind:
+          type: string
+          enum:
+            - SITE_MANAGER
+        status:
+          type: string
+          enum:
+            - ACTIVE
+        revision:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    StaffBranchContext:
+      type: object
+      required:
+        - tenantId
+        - userId
+        - branch
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        branch:
+          oneOf:
+            - type: "null"
+            - type: object
+              required:
+                - id
+                - code
+                - name
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                name:
+                  type: string
+    PageMeta:
+      type: object
+      required:
+        - page
+        - pageSize
+        - total
+      properties:
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    TenantContract:
+      allOf:
+        - $ref: "#/components/schemas/CreateTenantContract"
+        - type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            tenantId:
+              type: string
+              format: uuid
+            revision:
+              type: integer
+            current:
+              type: boolean
+            terminated:
+              type: boolean
+            status:
+              type: string
+              enum:
+                - UPCOMING
+                - ACTIVE
+                - EXPIRED
+                - TERMINATED
+            reason:
+              type:
+                - string
+                - "null"
+            recordedBy:
+              type: string
+              format: uuid
+            createdAt:
+              type: string
+              format: date-time
+            tenant:
+              type: object
+              properties:
+                name:
+                  type: string
+                code:
+                  type: string
+            attachment:
+              type:
+                - object
+                - "null"
+              properties:
+                name:
+                  type: string
+    CreateTenantContract:
+      allOf:
+        - $ref: "#/components/schemas/TenantContractTerms"
+        - type: object
+          required:
+            - number
+          properties:
+            number:
+              type: string
+              maxLength: 100
+    RenewTenantContract:
+      allOf:
+        - $ref: "#/components/schemas/TenantContractTerms"
+        - type: object
+          required:
+            - reason
+          properties:
+            reason:
+              type: string
+              maxLength: 1000
+    TenantStatus:
+      type: string
+      enum:
+        - ACTIVE
+        - SUSPENDED
+        - DISABLED
+    Tenant:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - status
+        - plan
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          maxLength: 50
+          description: Unique, used at login; cannot change
+        name:
+          type: string
+          maxLength: 200
+        legalName:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        taxCode:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        address:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+          maxLength: 255
+        phone:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        contactName:
+          type:
+            - string
+            - "null"
+          maxLength: 150
+        status:
+          $ref: "#/components/schemas/TenantStatus"
+        plan:
+          type: string
+          description: Informational only
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        contractSummary:
+          allOf:
+            - $ref: "#/components/schemas/TenantContractSummary"
+          readOnly: true
+          description: Included on GET /tenants only; current legal revisions, not commercial subscription periods.
+    CreateTenant:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - name
+      properties:
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9-]{1,49}$
+        name:
+          type: string
+          maxLength: 200
+        plan:
+          type: string
+          maxLength: 50
+          default: BASIC
+        legalName:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        taxCode:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        address:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+          maxLength: 255
+        phone:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        contactName:
+          type:
+            - string
+            - "null"
+          maxLength: 150
+    Branch:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - address
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        address:
+          type: string
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    BranchInput:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - name
+        - address
+      properties:
+        code:
+          type: string
+          maxLength: 50
+        name:
+          type: string
+          maxLength: 150
+        address:
+          type: string
+        phone:
+          type: string
+          maxLength: 30
+        email:
+          type: string
+          format: email
+          maxLength: 255
+    BranchPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 150
+        address:
+          type: string
+        phone:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    BranchUserAssignment:
+      type: object
+      required:
+        - id
+        - branchId
+        - userId
+        - isPrimary
+      properties:
+        id:
+          type: string
+          format: uuid
+        branchId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        isPrimary:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    Customer:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        taxCode:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        address:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CustomerInput:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - name
+      properties:
+        code:
+          type: string
+          maxLength: 50
+        name:
+          type: string
+          maxLength: 200
+        taxCode:
+          type: string
+          maxLength: 50
+        phone:
+          type: string
+          maxLength: 30
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        address:
+          type: string
+    CustomerPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 200
+        taxCode:
+          type:
+            - string
+            - "null"
+          maxLength: 50
+        phone:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+        address:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    CustomerSite:
+      type: object
+      required:
+        - id
+        - customerId
+        - code
+        - name
+        - address
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        address:
+          type: string
+        latitude:
+          type:
+            - number
+            - "null"
+          minimum: -90
+          maximum: 90
+        longitude:
+          type:
+            - number
+            - "null"
+          minimum: -180
+          maximum: 180
+        defaultServicingBranchId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    LocationInput:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - type
+      properties:
+        parentId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          maxLength: 50
+        name:
+          type: string
+          maxLength: 150
+        type:
+          $ref: "#/components/schemas/LocationType"
+        description:
+          type: string
+    Location:
+      type: object
+      required:
+        - id
+        - customerSiteId
+        - name
+        - type
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerSiteId:
+          type: string
+          format: uuid
+        parentId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        code:
+          type:
+            - string
+            - "null"
+        name:
+          type: string
+        type:
+          $ref: "#/components/schemas/LocationType"
+        description:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    CustomerSiteInput:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - address
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        address:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    CustomerSitePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 150
+        address:
+          type: string
+        latitude:
+          type:
+            - number
+            - "null"
+        longitude:
+          type:
+            - number
+            - "null"
+        defaultServicingBranchId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    LocationPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        parentId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        code:
+          type:
+            - string
+            - "null"
+          maxLength: 50
+        name:
+          type: string
+          maxLength: 150
+        type:
+          $ref: "#/components/schemas/LocationType"
+        description:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    Contact:
+      type: object
+      required:
+        - id
+        - customerId
+        - name
+        - isPrimary
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        code:
+          type:
+            - string
+            - "null"
+          maxLength: 50
+        name:
+          type: string
+        email:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        position:
+          type:
+            - string
+            - "null"
+        isPrimary:
+          type: boolean
+    ContactInput:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type:
+            - string
+            - "null"
+          maxLength: 50
+        customerSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        name:
+          type: string
+          maxLength: 150
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+        phone:
+          type:
+            - string
+            - "null"
+          maxLength: 30
+        position:
+          type:
+            - string
+            - "null"
+          maxLength: 100
+        isPrimary:
+          type: boolean
+    UserSnapshot:
+      type: object
+      required:
+        - id
+        - tenantId
+        - userType
+        - status
+        - roles
+        - email
+        - fullName
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        userType:
+          $ref: "#/components/schemas/UserType"
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+    Membership:
+      type: object
+      required:
+        - id
+        - customerId
+        - customerSiteId
+        - userId
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+        updatedAt:
+          type: string
+          format: date-time
+    BranchRef:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    OrganizationDisplayName:
+      type: object
+      required:
+        - id
+        - tenantId
+        - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        code:
+          type:
+            - string
+            - "null"
+        address:
+          type:
+            - string
+            - "null"
+    BatchBusinessCodeLookup:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        customerCodes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+            maxLength: 50
+        sites:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - customerCode
+              - code
+            properties:
+              customerCode:
+                type: string
+                minLength: 1
+                maxLength: 50
+              code:
+                type: string
+                minLength: 1
+                maxLength: 50
+        locations:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - customerCode
+              - code
+              - locationCode
+            properties:
+              customerCode:
+                type: string
+                minLength: 1
+                maxLength: 50
+              code:
+                type: string
+                minLength: 1
+                maxLength: 50
+                description: Customer Site code
+              locationCode:
+                type: string
+                minLength: 1
+                maxLength: 50
+        contacts:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - customerCode
+              - code
+            properties:
+              customerCode:
+                type: string
+                minLength: 1
+                maxLength: 50
+              code:
+                type: string
+                minLength: 1
+                maxLength: 50
+    BatchBusinessCodeLookupResult:
+      type: object
+      required:
+        - customers
+        - sites
+        - locations
+        - contacts
+      properties:
+        customers:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - code
+              - name
+              - status
+            properties:
+              id:
+                type: string
+                format: uuid
+              code:
+                type: string
+              name:
+                type: string
+              address:
+                type:
+                  - string
+                  - "null"
+              status:
+                $ref: "#/components/schemas/ActiveStatus"
+        sites:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - customerId
+              - customerCode
+              - code
+              - name
+              - address
+              - customerAddress
+            properties:
+              id:
+                type: string
+                format: uuid
+              customerId:
+                type: string
+                format: uuid
+              customerCode:
+                type: string
+              customerName:
+                type: string
+              customerAddress:
+                type:
+                  - string
+                  - "null"
+              code:
+                type: string
+              name:
+                type: string
+              address:
+                type: string
+              status:
+                $ref: "#/components/schemas/ActiveStatus"
+              defaultServicingBranchId:
+                type:
+                  - string
+                  - "null"
+                format: uuid
+              servicingBranch:
+                type:
+                  - object
+                  - "null"
+        locations:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - customerSiteId
+              - customerCode
+              - customerAddress
+              - siteCode
+              - siteAddress
+              - locationPath
+            properties:
+              id:
+                type: string
+                format: uuid
+              customerSiteId:
+                type: string
+                format: uuid
+              customerCode:
+                type: string
+              customerAddress:
+                type:
+                  - string
+                  - "null"
+              siteCode:
+                type: string
+              siteAddress:
+                type: string
+              defaultServicingBranchId:
+                type:
+                  - string
+                  - "null"
+                format: uuid
+              locationPath:
+                type: array
+                items:
+                  type: object
+                  required:
+                    - name
+                  properties:
+                    code:
+                      type:
+                        - string
+                        - "null"
+                    name:
+                      type: string
+        contacts:
+          type: array
+          description: Exact scoped business-code matches; customerCode is returned for retry reconciliation without
+            guessing across customers.
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Contact"
+              - type: object
+                required:
+                  - customerCode
+                properties:
+                  customerCode:
+                    type: string
+    CustomerRef:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: "#/components/schemas/ActiveStatus"
+    SiteRef:
+      type: object
+      required:
+        - customerId
+        - siteId
+        - siteStatus
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        siteId:
+          type: string
+          format: uuid
+        siteStatus:
+          $ref: "#/components/schemas/ActiveStatus"
+        locationId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        defaultServicingBranchId:
+          type:
+            - string
+            - "null"
+          format: uuid
+    PublicRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - legalName
+        - taxCode
+        - address
+        - contactName
+        - email
+        - phone
+        - adminName
+        - adminEmail
+        - consent
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        taxCode:
+          type: string
+          minLength: 5
+          maxLength: 30
+          description: Alphanumeric/hyphen, at least five alphanumeric characters; normalized on server
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+        industry:
+          type: string
+          maxLength: 150
+        companyEmail:
+          type: string
+          format: email
+          maxLength: 254
+        companyPhone:
+          type: string
+          maxLength: 30
+        contactName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        contactPosition:
+          type: string
+          maxLength: 150
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          minLength: 7
+          maxLength: 30
+        adminName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        adminEmail:
+          type: string
+          format: email
+          maxLength: 254
+        interestedPlanId:
+          type: string
+          format: uuid
+        estimatedEquipment:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        estimatedUsers:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        estimatedBranches:
+          type: integer
+          minimum: 0
+          maximum: 100000
+        plannedStart:
+          type: string
+          format: date
+        needs:
+          type: string
+          maxLength: 2000
+        consent:
+          type: boolean
+          enum:
+            - true
+        website:
+          type: string
+          maxLength: 0
+          description: Honeypot
+    ReviewRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - verified
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        verified:
+          $ref: "#/components/schemas/Applicant"
+        notes:
+          type: string
+          maxLength: 2000
+    ApproveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - verified
+        - tenantCode
+        - informationVerified
+        - agreementConfirmed
+        - planVersion
+        - contract
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        verified:
+          $ref: "#/components/schemas/Applicant"
+        notes:
+          type: string
+          maxLength: 2000
+        tenantCode:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9-]{1,49}$
+        informationVerified:
+          type: boolean
+          enum:
+            - true
+        agreementConfirmed:
+          type: boolean
+          enum:
+            - true
+        planVersion:
+          type: integer
+          minimum: 1
+        attachmentName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        attachmentBase64:
+          type: string
+          minLength: 1
+          maxLength: 2800000
+          description: Optional PDF, decoded size at most 2 MiB
+        contract:
+          type: object
+          additionalProperties: false
+          required:
+            - number
+            - platformRepresentative
+            - vendorRepresentative
+            - signedOn
+            - startsOn
+            - endsOn
+            - plan
+            - planId
+            - scope
+          properties:
+            number:
+              type: string
+              minLength: 1
+              maxLength: 100
+            platformRepresentative:
+              type: string
+              minLength: 1
+              maxLength: 150
+            vendorRepresentative:
+              type: string
+              minLength: 1
+              maxLength: 150
+            signedOn:
+              type: string
+              format: date
+            startsOn:
+              type: string
+              format: date
+            endsOn:
+              type: string
+              format: date
+            plan:
+              type: string
+              minLength: 1
+              maxLength: 50
+            planId:
+              type: string
+              format: uuid
+            scope:
+              type: string
+              minLength: 1
+              maxLength: 2000
+            limits:
+              type: string
+              minLength: 1
+              maxLength: 1000
+            support:
+              type: string
+              minLength: 1
+              maxLength: 1000
+            months:
+              type: integer
+              minimum: 1
+              maximum: 120
+              default: 12
+            monthlyPrice:
+              type: integer
+              minimum: 0
+              maximum: 1000000000
+            discountBps:
+              type: integer
+              minimum: 0
+              maximum: 10000
+              default: 0
+            primary:
+              type: boolean
+              enum:
+                - true
+              default: true
+    MemberSiteGrant:
+      type: object
+      required:
+        - customerSiteId
+        - status
+        - site
+        - hasManager
+      properties:
+        customerSiteId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - ACTIVE
+            - REVOKED
+        site:
+          type: object
+          required:
+            - name
+          properties:
+            name:
+              type: string
+        hasManager:
+          type: boolean
+    TenantContractTerms:
+      type: object
+      required:
+        - platformRepresentative
+        - vendorRepresentative
+        - signedOn
+        - startsOn
+        - endsOn
+        - plan
+        - scope
+      properties:
+        platformRepresentative:
+          type: string
+          maxLength: 150
+        vendorRepresentative:
+          type: string
+          maxLength: 150
+        signedOn:
+          type: string
+          format: date
+        startsOn:
+          type: string
+          format: date
+        endsOn:
+          type: string
+          format: date
+        plan:
+          type: string
+          maxLength: 50
+        scope:
+          type: string
+          maxLength: 2000
+        limits:
+          type:
+            - string
+            - "null"
+          maxLength: 1000
+        support:
+          type:
+            - string
+            - "null"
+          maxLength: 1000
+    TenantContractSummary:
+      type: object
+      required:
+        - total
+        - recent
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          description: Number of legal contracts at their current revision
+        recent:
+          type: array
+          maxItems: 2
+          description: Latest signedOn descending, number ascending and revision descending; current revisions only.
+          items:
+            type: object
+            required:
+              - id
+              - number
+              - revision
+              - startsOn
+              - endsOn
+              - status
+            properties:
+              id:
+                type: string
+                format: uuid
+              number:
+                type: string
+              revision:
+                type: integer
+                minimum: 1
+              startsOn:
+                type: string
+                format: date
+              endsOn:
+                type: string
+                format: date
+              status:
+                type: string
+                enum:
+                  - UPCOMING
+                  - ACTIVE
+                  - EXPIRED
+                  - TERMINATED
+    LocationType:
+      type: string
+      enum:
+        - BUILDING
+        - FLOOR
+        - ROOM
+        - AREA
+    UserType:
+      type: string
+      enum:
+        - PLATFORM_STAFF
+        - TENANT_STAFF
+        - CUSTOMER
+    UserStatus:
+      type: string
+      enum:
+        - INVITED
+        - ACTIVE
+        - SUSPENDED
+        - DISABLED
+    RoleCode:
+      type: string
+      enum:
+        - PLATFORM_ADMIN
+        - TENANT_ADMIN
+        - SERVICE_MANAGER
+        - DISPATCHER
+        - INVENTORY_STAFF
+        - TECHNICIAN
+        - CUSTOMER_ADMIN
+        - CUSTOMER_USER
+        - CUSTOMER_SITE_MANAGER
+    DisplayName:
+      type: object
+      required:
+        - id
+        - tenantId
+        - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        code:
+          type: string
+          description: Organization code only
+    Applicant:
+      type: object
+      additionalProperties: false
+      required:
+        - legalName
+        - taxCode
+        - address
+        - contactName
+        - email
+        - phone
+        - adminName
+        - adminEmail
+      properties:
+        legalName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        taxCode:
+          type: string
+          minLength: 5
+          maxLength: 30
+          description: Alphanumeric/hyphen, at least five alphanumeric characters; normalized on server
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+        industry:
+          type: string
+          maxLength: 150
+        companyEmail:
+          type: string
+          format: email
+          maxLength: 254
+        companyPhone:
+          type: string
+          maxLength: 30
+        contactName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        contactPosition:
+          type: string
+          maxLength: 150
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          minLength: 7
+          maxLength: 30
+        adminName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        adminEmail:
+          type: string
+          format: email
+          maxLength: 254
+        interestedPlanId:
+          type: string
+          format: uuid
+        estimatedEquipment:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+        estimatedUsers:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        estimatedBranches:
+          type: integer
+          minimum: 0
+          maximum: 100000
+        plannedStart:
+          type: string
+          format: date
+        needs:
+          type: string
+          maxLength: 2000
+  parameters:
+    SiteId:
+      name: siteId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Q:
+      name: q
+      in: query
+      description: Search in code and name
+      schema:
+        type: string
+        maxLength: 100
+    TenantId:
+      name: tenantId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BranchId:
+      name: branchId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CustomerId:
+      name: customerId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Ids:
+      name: ids
+      in: query
+      required: true
+      style: form
+      explode: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          type: string
+          format: uuid

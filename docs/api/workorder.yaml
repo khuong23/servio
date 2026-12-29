@@ -1,0 +1,3357 @@
+openapi: 3.1.0
+info:
+  title: Servio · workorder
+  version: 1.0.0
+  description: |
+    ### Thực hiện lệnh
+    Kỹ thuật viên nhận phân công, bắt đầu lệnh và ghi chẩn đoán. Với ca có phí, ghi nhận quyết định tại chỗ trước khi cấp vật tư. Kiểm tra checklist và chữ ký nghiệm thu theo loại lệnh trước khi gọi `/work-orders/{workOrderId}/complete`.
+
+    ### Tệp đính kèm
+    Tạo lượt tải lên ở `attachment-uploads` của lệnh hoặc báo cáo tương ứng. Dùng URL đã ký và các header được cấp để tải tệp lên kho lưu trữ. Giữ JWT trong các yêu cầu tới API. Xác nhận bằng `/attachment-uploads/{uploadId}/complete`. Xin liên kết mới khi URL xem hoặc tải đã hết hạn.
+servers:
+  - url: /api/workorders
+security:
+  - bearer: []
+paths:
+  /work-orders/{workOrderId}/onsite:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      summary: Record a field action against the current visit version
+      description: |-
+        Current accepted technician in IN_PROGRESS only. The review action is reserved for
+        the service manager. Read the latest work order after a timeout, conflict or upstream
+        error. A signature can be durable while the part request remains SUBMITTING.
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - work_order:read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - version
+                - action
+              properties:
+                version:
+                  type: integer
+                  minimum: 0
+                action:
+                  enum:
+                    - diagnose
+                    - sign
+                    - reject
+                    - review
+                    - revise
+                    - sync
+                    - reorder
+                    - start-repair
+                diagnosis:
+                  type: string
+                  maxLength: 2000
+                cause:
+                  enum:
+                    - MANUFACTURING_DEFECT
+                    - ACCIDENTAL_DAMAGE
+                    - LIQUID_INGRESS
+                    - MISUSE
+                    - WEAR_AND_TEAR
+                    - UNKNOWN
+                decision:
+                  enum:
+                    - COVERED
+                    - CHARGE
+                    - REVIEW
+                plan:
+                  type: string
+                  maxLength: 2000
+                reason:
+                  type: string
+                  maxLength: 500
+                warehouseId:
+                  type: string
+                  format: uuid
+                parts:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - partId
+                      - quantity
+                    properties:
+                      partId:
+                        type: string
+                        format: uuid
+                      quantity:
+                        type: integer
+                        minimum: 1
+                        maximum: 9999
+                signatureId:
+                  type: string
+                  format: uuid
+                consent:
+                  type: boolean
+                signer:
+                  type: string
+                  maxLength: 150
+                title:
+                  type: string
+                  maxLength: 150
+                phone:
+                  type: string
+                  maxLength: 30
+      responses:
+        "201":
+          description: Current visit including version, step, proposal, history and optional ticket
+        "400":
+          description: Invalid command body
+        "403":
+          description: Not authorized for this assignment or visit
+        "404":
+          description: Work order outside scope
+        "409":
+          description: Stale version, invalid step or price changed
+        "422":
+          description: Invalid evidence, coverage or consent
+  /onsite-requests/{requestId}:
+    get:
+      summary: Read scoped field history for a service request
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - service_request:read
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Manager or customer projection. No signature files, internal notes or signer contacts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+        "403":
+          description: No customer scope or management permission
+  /work-orders/{workOrderId}/branch:
+    patch:
+      summary: Tenant Admin allocates an unassigned service case
+      description: Records actor/reason in history. Existing active branch ownership is preserved; Request may change
+        only before acceptance, Work Order only while branch is null. Source Request must be allocated first for
+        legacy Work Orders.
+      x-permissions:
+        - branch:manage
+      x-user-types:
+        - TENANT_STAFF
+      parameters:
+        - name: workOrderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - branchId
+                - reason
+              properties:
+                branchId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      responses:
+        "200":
+          description: Allocated branch recorded
+        "403":
+          description: Requires Tenant Admin branch management permission
+        "404":
+          description: Case or active branch not found in tenant
+        "409":
+          description: Allocation is locked or stale; reload source
+  /reports/work-orders/summary:
+    get:
+      tags:
+        - Reports
+      operationId: getWorkOrderSummary
+      summary: Aggregate WO creation cohort and completions in a time interval
+      x-permissions:
+        - report:read
+      x-user-types:
+        - TENANT_STAFF
+      description: |-
+        Gateway path:
+        /api/workorders/reports/work-orders/summary. Tenant comes only from the
+        verified principal. Current catalog grants report:read to Tenant Admin
+        and Service Manager; no new role or permission.
+        Both RFC3339 timestamps with explicit Z/offset are required; from < to.
+        Accept real calendar dates, hours 00-23, seconds 00-59 and at most six
+        fractional digits (PostgreSQL precision). Lowercase t/z is accepted.
+        Instants must normalize to UTC years 0001-9999.
+        Unknown query parameters (including tenantId/customerId/timezone) fail
+        validation. Range is [from, to), compared as UTC instants. The response
+        echoes normalized UTC timestamps (three fractional digits, or six when
+        microsecond precision is needed); display timezone is fixed to
+        Asia/Ho_Chi_Minh. Clients compute local calendar boundaries in +07:00
+        before sending timestamps. This endpoint performs no daily grouping.
+        createdCount counts WO with createdAt in the range, including cancelled
+        WO and both SR/Maintenance origins. createdByStatus is the CURRENT status
+        distribution of exactly that creation cohort, not status as of to.
+        completedCount independently counts status COMPLETED with completedAt in
+        the range, including WO created before from. It may exceed createdCount.
+        No completion ratio, duration, part cost or cross-service joins in v1.
+        Read all aggregates in one local DB statement or repeatable-read snapshot;
+        never add counts from a paginated list. Empty data gives zero for every
+        status. DB failure returns 503 REPORT_UNAVAILABLE, never false zeros.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          example: 2026-10-31T17:00:00Z
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          example: 2026-11-30T17:00:00Z
+      responses:
+        "200":
+          description: Tenant-wide WO aggregates; all status keys always present
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderSummary"
+              example:
+                from: 2026-10-31T17:00:00.000Z
+                to: 2026-11-30T17:00:00.000Z
+                timezone: Asia/Ho_Chi_Minh
+                createdCount: 4
+                createdByStatus:
+                  CREATED: 1
+                  ASSIGNED: 0
+                  ACCEPTED: 0
+                  TRAVELLING: 0
+                  IN_PROGRESS: 1
+                  ON_HOLD: 0
+                  COMPLETED: 1
+                  CANCELLED: 1
+                completedCount: 2
+        "400":
+          description: VALIDATION_FAILED for query shape/date or UTC year outside 0001-9999; INVALID_REPORT_RANGE for from
+            >= to
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: INVALID_ACCESS_TOKEN
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: FORBIDDEN; requires TENANT_STAFF and report:read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: REPORT_UNAVAILABLE; aggregate could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work-orders:
+    get:
+      tags:
+        - Work orders
+      summary: List work orders
+      description: A technician gets only its own Work Orders (see Scope).
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      parameters:
+        - name: branchId
+          in: query
+          description: Tenant Admin branch filter; staff cannot widen their own branch
+          schema:
+            type: string
+            format: uuid
+        - name: unallocated
+          in: query
+          description: Tenant Admin central queue
+          schema:
+            type: string
+            enum:
+              - "true"
+              - "false"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          description: Search in work order number and title
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          description: Comma-separated statuses
+          schema:
+            type: string
+            examples:
+              - ASSIGNED,ACCEPTED,IN_PROGRESS
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/WorkOrderType"
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/Priority"
+        - name: technicianId
+          in: query
+          description: Current assignment
+          schema:
+            type: string
+            format: uuid
+        - name: mine
+          in: query
+          description: Only Work Orders currently assigned to the caller (mobile app)
+          schema:
+            type: boolean
+        - name: customerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: serviceRequestId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: scheduledFrom
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: scheduledTo
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: sort
+          in: query
+          description: createdAt, scheduledStart or priority; `-` for descending
+          schema:
+            type: string
+            default: -createdAt
+      responses:
+        "200":
+          description: Page of work orders
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/WorkOrder"
+    post:
+      tags:
+        - Work orders
+      summary: Create a work order from a service request
+      description: |-
+        The request is read from Service Request (`GET /internal/service-requests/{id}`).
+        REPAIR and WARRANTY requests require REVIEWING, a warranty check and
+        service_request:review. Both start a REPAIR order before diagnosis.
+        MAINTENANCE orders originate only from periodic Maintenance Tasks. Independent
+        INSPECTION orders allow REVIEWING or ACCEPTED.
+        `equipmentId`, `customerId`, `type` (or overridden in body), and defaults
+        for `priority` and `title` are copied from it (read after taking the
+        advisory lock of the request, see the race in the description), site
+        and location from Asset
+        (`GET /internal/equipment/{id}`). `workOrderNo` = `WO-<year>-<0001>`
+        from `document_sequences`; `createdBy` = the caller. Writes
+        `WorkOrderCreated`; Service Request then moves the request to
+        PROCESSING. If the request was cancelled meanwhile, Service Request
+        ignores the event and this service cancels the Work Order when the
+        cancel event arrives ( D4).
+        Work Orders of maintenance tasks are not created here (MaintenanceTaskDue).
+      x-permissions:
+        - work_order:manage
+      x-user-types:
+        - TENANT_STAFF
+      x-events:
+        - WorkOrderCreated.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkOrder"
+      responses:
+        "201":
+          description: Created with status CREATED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderDetail"
+        "404":
+          description: SERVICE_REQUEST_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: ACTIVE_WORK_ORDER_EXISTS — the request already has a non-terminal Work Order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: ONSITE_NOT_READY, SERVICE_REQUEST_NOT_ACCEPTED or INVALID_SCHEDULE (scheduledEnd ≤ scheduledStart)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work-orders/quick-dispatch:
+    post:
+      tags:
+        - Work orders
+      summary: Create and assign a scheduled work order in one transaction
+      x-permissions:
+        - work_order:manage
+        - work_order:assign
+      x-user-types:
+        - TENANT_STAFF
+      x-events:
+        - WorkOrderCreated.v1
+        - WorkOrderAssigned.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - serviceRequestId
+                - technicianId
+                - scheduledStart
+                - scheduledEnd
+              properties:
+                serviceRequestId:
+                  type: string
+                  format: uuid
+                technicianId:
+                  type: string
+                  format: uuid
+                type:
+                  $ref: "#/components/schemas/WorkOrderType"
+                priority:
+                  $ref: "#/components/schemas/Priority"
+                title:
+                  type: string
+                  maxLength: 200
+                description:
+                  type: string
+                scheduledStart:
+                  type: string
+                  format: date-time
+                scheduledEnd:
+                  type: string
+                  format: date-time
+                dispatchNotes:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "201":
+          $ref: "#/components/responses/WorkOrder"
+        "400":
+          description: Missing or malformed schedule
+        "409":
+          description: ACTIVE_WORK_ORDER_EXISTS or TECHNICIAN_SCHEDULE_CONFLICT
+        "422":
+          description: Invalid time range or technician
+  /work-orders/{workOrderId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    get:
+      tags:
+        - Work orders
+      summary: Work order detail with its current assignment and allowed actions
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Work orders
+      summary: Update title, description, priority or schedule (non-terminal only)
+      description: Assigned work requires a complete interval. Overlap returns 409 TECHNICIAN_SCHEDULE_CONFLICT.
+      x-permissions:
+        - work_order:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkOrderPatch"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: INVALID_STATE_TRANSITION or TECHNICIAN_SCHEDULE_CONFLICT
+        "422":
+          description: INVALID_SCHEDULE
+  /work-orders/{workOrderId}/assign:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: CREATED → ASSIGNED, or reassign from ASSIGNED / ACCEPTED
+      description: |-
+        The technician must be AVAILABLE or BUSY, of the same tenant. A
+        reassign marks the previous assignment REMOVED (`unassigned_at`) in the
+        same transaction; when that assignment was ACCEPTED, the previous
+        technician's status is recomputed (D11). Writes `WorkOrderAssigned`.
+        Requires a complete schedule on the order or both times in the body.
+        Supplying times requires work_order:manage. The server locks the technician
+        and rejects overlap with other current assignments. Adjacent slots are valid.
+      x-permissions:
+        - work_order:assign
+      x-user-types:
+        - TENANT_STAFF
+      x-events:
+        - WorkOrderAssigned.v1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - technicianId
+              properties:
+                technicianId:
+                  type: string
+                  format: uuid
+                scheduledStart:
+                  type: string
+                  format: date-time
+                scheduledEnd:
+                  type: string
+                  format: date-time
+                note:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: INVALID_STATE_TRANSITION or TECHNICIAN_SCHEDULE_CONFLICT
+        "422":
+          description: INVALID_SCHEDULE or TECHNICIAN_NOT_FOUND or TECHNICIAN_UNAVAILABLE (OFF_DUTY / INACTIVE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work-orders/{workOrderId}/accept:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: ASSIGNED → ACCEPTED by the assigned technician
+      description: The assignment becomes ACCEPTED and an AVAILABLE technician becomes BUSY, in the same transaction (D11).
+      x-permissions:
+        - work_order:execute
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/reject:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: ASSIGNED → CREATED by the assigned technician (reason required)
+      x-permissions:
+        - work_order:execute
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        $ref: "#/components/requestBodies/RequiredReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/start-travel:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: ACCEPTED → TRAVELLING (optional step)
+      x-permissions:
+        - work_order:execute
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/start:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: ACCEPTED / TRAVELLING → IN_PROGRESS (`startedAt` set the first time)
+      x-permissions:
+        - work_order:execute
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/hold:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: IN_PROGRESS → ON_HOLD (assigned technician or work_order:manage; reason required)
+      description: Needs `work_order:execute` as the assigned technician, or `work_order:manage`.
+      x-permissions: []
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        $ref: "#/components/requestBodies/RequiredReason"
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/resume:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: ON_HOLD → IN_PROGRESS (assigned technician or work_order:manage)
+      x-permissions: []
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/complete:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: IN_PROGRESS → COMPLETED with the service report
+      description: |-
+        Only the assigned technician. In one transaction: the service report
+        is created, the assignment becomes COMPLETED, the technician's status
+        is recomputed (D11), `completedAt` is set and `WorkOrderCompleted.v2`
+        (report `result`, `customerSummary` and `unresolvedReason` when UNRESOLVED)
+        is written. When result is UNRESOLVED, `unresolvedReason` is required.
+        Service Request moves to RESOLVED (RESOLVED / PARTIALLY_RESOLVED) or back
+        to ACCEPTED (UNRESOLVED) and stores the customer summary (D6a); Asset
+        records equipment history.
+      x-permissions:
+        - work_order:execute
+        - service_report:submit
+      x-user-types:
+        - TENANT_STAFF
+      x-events:
+        - WorkOrderCompleted.v2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServiceReportInput"
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          $ref: "#/components/responses/NotAssignee"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /work-orders/{workOrderId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Transitions
+      summary: Any non-terminal status → CANCELLED (reason required)
+      description: |-
+        The active assignment becomes REMOVED and the technician's status is
+        recomputed (D11). Writes `WorkOrderCancelled.v2`. For a Work Order of a
+        Service Request, staff cancellation preserves the request for reassignment.
+        Maintenance releases the task.
+      x-permissions:
+        - work_order:manage
+      x-user-types:
+        - TENANT_STAFF
+      x-events:
+        - WorkOrderCancelled.v2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - reason
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                cancelServiceRequest:
+                  type: boolean
+                  default: false
+                  const: false
+                  description: Staff may only cancel the Work Order and must preserve the Service Request.
+      responses:
+        "200":
+          $ref: "#/components/responses/WorkOrder"
+        "403":
+          description: Staff cannot cancel the linked Service Request.
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+        "422":
+          description: NOT_A_SERVICE_REQUEST_WORK_ORDER — `cancelServiceRequest` true on a Work Order of a Maintenance Task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work-orders/{workOrderId}/service-report:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    get:
+      tags:
+        - Activity
+      summary: Service report of a completed work order
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceReport"
+        "404":
+          description: WORK_ORDER_NOT_FOUND or SERVICE_REPORT_NOT_FOUND (not completed yet)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work-orders/{workOrderId}/service-report/sign-off:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    post:
+      tags:
+        - Activity
+      summary: Update or record field sign-off on an existing service report
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignOffInput"
+      responses:
+        "200":
+          description: Updated service report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceReport"
+        "403":
+          description: FORBIDDEN — caller is not the assigned technician or service manager
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: WORK_ORDER_NOT_FOUND or SERVICE_REPORT_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: SIGNER_NAME_REQUIRED, REFUSAL_REASON_REQUIRED, ABSENCE_REASON_REQUIRED, or
+            SIGNATURE_ATTACHMENT_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /work-orders/{workOrderId}/history:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    get:
+      tags:
+        - Activity
+      summary: Status history (oldest first)
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: History
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StatusChange"
+  /work-orders/{workOrderId}/assignments:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    get:
+      tags:
+        - Activity
+      summary: Assignment history (newest first)
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Assignments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Assignment"
+  /work-orders/{workOrderId}/logs:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    get:
+      tags:
+        - Activity
+      summary: Activity log (oldest first); transitions also write a log entry
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Log
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkLog"
+    post:
+      tags:
+        - Activity
+      summary: Add a note (assigned technician, Dispatcher or Service Manager)
+      description: Needs `work_order:execute` as the assigned technician, `work_order:assign` or `work_order:manage`.
+        Refused on a terminal Work Order.
+      x-permissions: []
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - note
+              properties:
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Added (eventType NOTE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkLog"
+        "409":
+          $ref: "#/components/responses/InvalidTransition"
+  /technicians:
+    get:
+      tags:
+        - Technicians
+      summary: List technician profiles (for assignment)
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          description: Search in employee code
+          schema:
+            type: string
+            maxLength: 100
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TechnicianStatus"
+        - name: skillId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Page of technicians
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Technician"
+    post:
+      tags:
+        - Technicians
+      summary: Create the technician profile of a staff account
+      description: |-
+        `userId` must be a TENANT_STAFF account holding TECHNICIAN (Identity),
+        `branchId` a live branch (Organization). One profile per account.
+      x-permissions:
+        - technician:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TechnicianInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Technician"
+        "409":
+          description: UNIQUE_VIOLATION (account already has a profile, or employee code taken)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: USER_NOT_TECHNICIAN, USER_NOT_FOUND or BRANCH_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /technicians/me:
+    get:
+      tags:
+        - Technicians
+      summary: The caller's own technician profile (mobile app)
+      x-permissions:
+        - work_order:execute
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Technician"
+        "404":
+          description: TECHNICIAN_PROFILE_MISSING
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /technicians/{technicianId}:
+    parameters:
+      - $ref: "#/components/parameters/TechnicianId"
+    get:
+      tags:
+        - Technicians
+      summary: Technician profile with skills
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Technician"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Technicians
+      summary: Change branch, employee code or status
+      description: |-
+        Status ( D11): only OFF_DUTY, INACTIVE or AVAILABLE can be
+        set; BUSY is kept by the service (422 `TECHNICIAN_STATUS_AUTOMATIC`).
+        Setting AVAILABLE stores BUSY when the technician still has an
+        ACCEPTED assignment. OFF_DUTY and INACTIVE are never changed by the
+        service; existing assignments are not touched (reassign them).
+      x-permissions:
+        - technician:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                branchId:
+                  type: string
+                  format: uuid
+                employeeCode:
+                  type: string
+                  maxLength: 50
+                status:
+                  $ref: "#/components/schemas/ManualTechnicianStatus"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Technician"
+        "422":
+          description: BRANCH_NOT_FOUND or TECHNICIAN_STATUS_AUTOMATIC
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /technicians/{technicianId}/skills:
+    parameters:
+      - $ref: "#/components/parameters/TechnicianId"
+    put:
+      tags:
+        - Technicians
+      summary: Replace the technician's skills
+      x-permissions:
+        - technician:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 50
+              items:
+                $ref: "#/components/schemas/TechnicianSkill"
+      responses:
+        "200":
+          description: Profile with the new skills
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Technician"
+        "422":
+          description: SKILL_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /skills:
+    get:
+      tags:
+        - Skills
+      summary: Skill catalog of the tenant
+      x-permissions:
+        - work_order:read
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "200":
+          description: Skills
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Skill"
+    post:
+      tags:
+        - Skills
+      summary: Add a skill
+      x-permissions:
+        - technician:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+        "409":
+          description: UNIQUE_VIOLATION (code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /skills/{skillId}:
+    parameters:
+      - name: skillId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags:
+        - Skills
+      summary: Rename a skill (the code never changes)
+      x-permissions:
+        - technician:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  maxLength: 100
+                description:
+                  type:
+                    - string
+                    - "null"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Skill"
+  /internal/work-orders/{workOrderId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkOrderId"
+    get:
+      tags:
+        - Internal
+      summary: Work order reference for other services
+      description: |-
+        Used by Inventory (parts are issued only to a non-terminal Work
+        Order). Service Request does not call it ( D4). The technician
+        scope of the forwarded token applies.
+      x-permissions:
+        - work_order:read
+      responses:
+        "200":
+          description: Reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderRef"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /internal/work-orders/{workOrderId}/inventory-reservations:
+    parameters:
+      - $ref: "#/components/parameters/InventoryReservationsWorkOrderId"
+    post:
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - inventory:issue
+        - work_order:read
+      description: |-
+        Fetch Inventory proof with caller JWT; validate ISSUE/PENDING,
+        tenant/WO/key/fingerprint and derive original request from proof. Under
+        the same WO row lock used by EVERY complete/cancel path, require a
+        nonterminal scoped WO and persist HELD keyed by tenant/requestId. Same
+        request/fingerprint replays original reservation; different identity 409.
+        Existing RELEASED tombstone never becomes HELD again. A held reservation
+        blocks complete/cancel (409); no expiry or automatic unlock on network timeout.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReservationRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Reservation"
+        "400":
+          description: VALIDATION_FAILED; invalid DTO/path or unknown body/query field
+        "401":
+          description: Invalid bearer or Inventory source 401
+        "403":
+          description: Missing staff/permissions or Inventory source 403
+        "404":
+          description: WORK_ORDER_NOT_FOUND; missing or outside caller scope
+        "409":
+          description: Terminal WO, mismatched identity, conflicting reservation/proof
+        "503":
+          description: INVENTORY_PROOF_UNAVAILABLE; missing URL, source route/network/5xx failure; never a fabricated abort
+  /internal/work-orders/{workOrderId}/inventory-reservations/settle:
+    parameters:
+      - $ref: "#/components/parameters/InventoryReservationsWorkOrderId"
+    post:
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - inventory:issue
+        - work_order:read
+      description: |-
+        Fetch proof with caller JWT; require the exact tenant/WO/key/hash
+        and Inventory phase matching outcome. PENDING or unavailable Inventory
+        must NEVER release a hold. COMMITTED -> verify response usage/transaction
+        identifiers, then HELD->COMMITTED. ABORTED -> HELD->RELEASED, or persist a
+        RELEASED tombstone if reservation was never observed, so delayed reserve
+        cannot create a new hold. Serialize transitions with WO row + reservation
+        identity locks. Repeated same terminal outcome is idempotent. COMMITTED
+        and RELEASED cannot be reversed, even if a contradictory proof is supplied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ReservationRequest"
+                - type: object
+                  required:
+                    - outcome
+                  properties:
+                    outcome:
+                      type: string
+                      enum:
+                        - COMMITTED
+                        - ABORTED
+              unevaluatedProperties: false
+      responses:
+        "200":
+          $ref: "#/components/responses/Reservation"
+        "400":
+          description: VALIDATION_FAILED; invalid DTO/path or unknown body/query field
+        "401":
+          description: Invalid bearer or Inventory source 401
+        "403":
+          description: Missing staff/permissions or Inventory source 403
+        "404":
+          description: WORK_ORDER_NOT_FOUND; missing or outside caller scope
+        "409":
+          description: Invalid/mismatched proof or immutable reservation conflict
+        "503":
+          description: INVENTORY_PROOF_UNAVAILABLE; existing HELD remains blocked
+  /work-orders/{id}/checklist:
+    get:
+      summary: Read WO instruction snapshot and current results
+      description: ""
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checklist"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+    post:
+      summary: Save versioned results as current assigned technician
+      description: Requires work_order:execute; current accepted assignment; nonterminal WO. Required/N/A rules
+        validated. Completion uses the same WO transaction as report, inventory-hold guard and event. No
+        inventory mutation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Checklist"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChecklistCommand"
+  /work-orders/{id}/checklist/history:
+    get:
+      summary: Staff-only checklist audit, newest 100 saved revisions; WO assignment/tenant scope applies
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Actor, assignmentId, version, results and createdAt for each saved revision
+        "403":
+          description: Insufficient permission
+        "404":
+          description: WO outside caller scope
+  /work-orders/{workOrderId}/attachment-uploads:
+    post:
+      tags:
+        - Upload intents
+      operationId: prepareWorkOrderAttachment
+      summary: Prepare an attachment upload for a non-terminal WO (default INTERNAL)
+      description: |-
+        TENANT_STAFF only. Requires work_order:execute for the
+        current ACCEPTED assignment in ACCEPTED/TRAVELLING/IN_PROGRESS/ON_HOLD.
+        Other-tenant/unassigned WO is 404 after account-type/permission checks.
+        COMPLETED/CANCELLED is 409. The technician selects INTERNAL (default) or
+        CUSTOMER at upload. No approval step is required.
+        Authorize target before looking up the key, then compare fingerprint
+        before quota/new-state checks. INITIATED replay needs mutation scope and
+        returns 201 with the same uploadId/headers/expiresAt, without renewing TTL.
+        Terminal-intent replay needs current read scope and the same uploader:
+        ATTACHED returns 409 UPLOAD_ALREADY_ATTACHED with details.attachmentId;
+        deleted result is 404 ATTACHMENT_NOT_FOUND; EXPIRED is 409 UPLOAD_EXPIRED;
+        ABORTED is 409 UPLOAD_ABORTED. PREPARE key scope spans both target types.
+      parameters:
+        - $ref: "#/components/parameters/WorkorderAttachmentsWorkOrderId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        $ref: "#/components/requestBodies/PrepareUpload"
+      responses:
+        "201":
+          $ref: "#/components/responses/UploadTicket"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /work-orders/{workOrderId}/service-report/attachment-uploads:
+    post:
+      tags:
+        - Upload intents
+      operationId: prepareReportAttachment
+      summary: Prepare an attachment upload for an existing submitted report
+      description: |-
+        TENANT_STAFF with work_order:manage, or the report's author Technician
+        with service_report:submit and work_order:execute. WO must be COMPLETED;
+        report must exist. Past assignees who did not submit this report cannot
+        mutate it. This adds a file, never changes the report/result or emits a
+        second WorkOrderCompleted event. The uploader may select INTERNAL or CUSTOMER.
+        Prepare replay follows the same state/key rules as WO prepare: no new
+        slot or TTL; terminal-intent replay uses current read scope and uploader
+        identity. PREPARE uses one namespace across both target types; parent
+        and normalized metadata are part of the fingerprint.
+      parameters:
+        - $ref: "#/components/parameters/WorkorderAttachmentsWorkOrderId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        $ref: "#/components/requestBodies/PrepareUpload"
+      responses:
+        "201":
+          $ref: "#/components/responses/UploadTicket"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /attachment-uploads/{uploadId}/complete:
+    post:
+      tags:
+        - Upload intents
+      operationId: completeAttachmentUpload
+      summary: Verify the uploaded object and atomically register its attachment
+      description: |-
+        Same uploader userId and tenant. A new finalization requires parent
+        mutation scope/state checked again under lock. Body must be empty JSON. StorageKey, parentId,
+        tenantId, uploadedBy and verification results cannot be supplied.
+        Original intent + actual stored object determine metadata. No object is
+        409 UPLOAD_NOT_READY; expired intent is 409 UPLOAD_EXPIRED; mismatched
+        bytes/type/hash is 422 UPLOAD_VERIFICATION_FAILED. No attachment is
+        registered on failure. ABORTED is 409 UPLOAD_ABORTED; another unexpired
+        attempt lease is 409 UPLOAD_IN_PROGRESS (retry same key after a short wait).
+        ATTACHED replay requires same uploader and current work_order:read with
+        staff/assignment scope, not the original mutation state. It returns
+        current metadata for the same attachment, even if the WO since completed
+        or visibility changed. Deleted result is 404 ATTACHMENT_NOT_FOUND and is
+        never recreated. The original or a new FINALIZE key for the same upload
+        converges to the same result. Same key with another upload is 409
+        IDEMPOTENCY_KEY_REUSED after authorizing the target. No TTL renewal.
+      parameters:
+        - $ref: "#/components/parameters/UploadId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          $ref: "#/components/responses/Attachment"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /attachment-uploads/{uploadId}:
+    delete:
+      tags:
+        - Upload intents
+      operationId: abortAttachmentUpload
+      summary: Abort the caller's unfinished intent and release its quota slot
+      description: |-
+        Same uploader/tenant and authorized parent; manager may abort within
+        its parent scope. First abort requires current mutation scope; repeated
+        ABORTED/EXPIRED abort is 204 under read scope plus manager/uploader identity.
+        ATTACHED is 409 UPLOAD_ALREADY_ATTACHED: delete the
+        attachment instead. Expired/aborted intents never attach on late PUT.
+        Orphan removal is durable/retryable cleanup, not a cross-storage transaction.
+        Staging cleanup runs no earlier than original URL expiry + 60 seconds;
+        periodic reconciliation catches late PUTs after an earlier deletion.
+      parameters:
+        - $ref: "#/components/parameters/UploadId"
+      responses:
+        "204":
+          description: Aborted or already aborted
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /work-orders/{workOrderId}/attachments:
+    get:
+      tags:
+        - Attachments
+      operationId: listWorkOrderAttachments
+      summary: List registered WO attachments in normal staff/assignment scope
+      description: TENANT_STAFF with work_order:read; includes terminal WO reads and historical Technician assignment
+        scope. Excludes pending/failed/deleted objects.
+      parameters:
+        - $ref: "#/components/parameters/WorkorderAttachmentsWorkOrderId"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPage"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPageSize"
+      responses:
+        "200":
+          $ref: "#/components/responses/AttachmentPage"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /work-orders/{workOrderId}/service-report/attachments:
+    get:
+      tags:
+        - Attachments
+      operationId: listReportAttachments
+      summary: List files of the submitted report in normal staff/assignment scope
+      parameters:
+        - $ref: "#/components/parameters/WorkorderAttachmentsWorkOrderId"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPage"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPageSize"
+      responses:
+        "200":
+          $ref: "#/components/responses/AttachmentPage"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /attachments/{attachmentId}/preview:
+    get:
+      tags:
+        - Attachments
+      operationId: previewStaffAttachment
+      summary: Read a verified PNG or JPEG inline
+      description: |-
+        Same TENANT_STAFF work_order:read and parent scope as download.
+        Returns image bytes after size, type and checksum verification.
+        Cache-Control is private, no-store. No public storage URL is returned.
+      parameters:
+        - $ref: "#/components/parameters/AttachmentId"
+      responses:
+        "200":
+          description: Verified image (up to 10 MiB)
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /attachments/{attachmentId}/download:
+    get:
+      tags:
+        - Attachments
+      operationId: downloadStaffAttachment
+      summary: Reauthorize a registered attachment and issue a signed GET URL
+      description: |-
+        TENANT_STAFF with work_order:read and parent scope, including historical
+        Technician read scope. No redirect: returns JSON. Signed URL is a bearer
+        capability, valid at most 60 seconds; never include Authorization in the
+        storage request or log/store the URL. Response has Cache-Control:no-store.
+        Object existence is checked by storage HEAD outside the DB transaction;
+        missing/unavailable storage returns 503 ATTACHMENT_STORAGE_UNAVAILABLE.
+      parameters:
+        - $ref: "#/components/parameters/AttachmentId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Download"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /attachments/{attachmentId}:
+    patch:
+      tags:
+        - Attachments
+      operationId: setAttachmentVisibility
+      summary: Manager publishes or hides an attachment, with an audit record
+      description: |-
+        TENANT_STAFF with work_order:manage and tenant scope; no Technician or
+        CUSTOMER publication. Visibility changes are separate from upload and
+        never disclose a raw WO/report to CUSTOMER. Source may be terminal;
+        only a manager can change visibility after upload.
+      parameters:
+        - $ref: "#/components/parameters/AttachmentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - visibility
+              properties:
+                visibility:
+                  $ref: "#/components/schemas/Visibility"
+      responses:
+        "200":
+          $ref: "#/components/responses/Attachment"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      tags:
+        - Attachments
+      operationId: deleteAttachment
+      summary: Remove an attachment from application reads and queue blob cleanup
+      description: |-
+        work_order:manage or original uploader still in the target's mutation
+        scope. WO target must be non-terminal; report target must have an existing
+        COMPLETED report. Deletion is replay-safe (204 while a deletion tombstone
+        remains) and audited; metadata/tombstone + cleanup claim commit together.
+        Verified legacy metadata without durable cleanup ownership is refused
+        with 503 ATTACHMENT_STORAGE_UNAVAILABLE; no tombstone is acknowledged.
+        Repeated delete requires current read scope plus manager/uploader identity;
+        it does not reapply mutation state. Unverified legacy rows are unservable.
+        An already issued signed URL may remain usable until its short expiry.
+      parameters:
+        - $ref: "#/components/parameters/AttachmentId"
+      responses:
+        "204":
+          description: Deleted or already deleted
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /maintenance-tasks/{taskId}/shared-attachments:
+    get:
+      operationId: listSharedMaintenanceAttachments
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - maintenance:read
+      summary: List verified CUSTOMER files for the customer and site of a maintenance visit
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/WorkorderAttachmentsPage"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPageSize"
+      responses:
+        "200":
+          description: Shared files only, with an empty page when no order matches
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishedPage"
+        "403":
+          $ref: "#/components/responses/Error"
+  /maintenance-tasks/{taskId}/shared-attachments/{attachmentId}/download:
+    get:
+      operationId: downloadSharedMaintenanceAttachment
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - maintenance:read
+      summary: Download a shared file after rechecking visit and customer scope
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/AttachmentId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Download"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /internal/service-request-attachments/{serviceRequestId}:
+    get:
+      tags:
+        - Customer-safe internal projection
+      operationId: listPublishedRequestAttachments
+      x-permissions:
+        - service_request:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      summary: SR read-composition endpoint returning CUSTOMER files only
+      description: |-
+        service_request:read and original caller token required.
+        CUSTOMER is limited by tenant/customer claims to WO linked to this SR;
+        staff also retain normal WO/assignment scope. No Maintenance-origin
+        attachments, INTERNAL files, pending/deleted files or internal parent IDs.
+        Rows must have verified size/hash/type; legacy unverified rows are excluded.
+        WO/report files across every matching WO are merged before global
+        createdAt/id ascending pagination. List/count share one repeatable-read
+        snapshot. Counts apply the same visibility/scope filter. SR must independently
+        authorize the request before composing this result. Gateway blocks this
+        internal route. This is not raw WO/report access for CUSTOMER.
+        Without a matching in-scope WO this source returns 404; SR may map it
+        to an empty attachment page only after authorizing its own SR first,
+        and only for code WORK_ORDER_NOT_FOUND (not a generic route 404).
+        DB failure is 503 ATTACHMENT_SOURCE_UNAVAILABLE, never an empty page.
+      parameters:
+        - $ref: "#/components/parameters/ServiceRequestId"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPage"
+        - $ref: "#/components/parameters/WorkorderAttachmentsPageSize"
+      responses:
+        "200":
+          description: Published files only; no storage keys, uploader or raw parent IDs
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishedPage"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /internal/service-request-attachments/{serviceRequestId}/{attachmentId}/download:
+    get:
+      tags:
+        - Customer-safe internal projection
+      operationId: downloadPublishedRequestAttachment
+      x-permissions:
+        - service_request:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      summary: Recheck SR relation, scope and CUSTOMER visibility before signing
+      description: |-
+        Same auth/filter as the internal list, additionally verifies attachment
+        belongs to this SR. Hidden/deleted/wrong-parent/unverified/Maintenance
+        files return 404 ATTACHMENT_NOT_FOUND. Staff retain WO assignment scope.
+        Permission/scope/visibility is checked before storage HEAD/signing and
+        again before returning the new ticket; hide/delete/scope changes visible
+        at the final check suppress the ticket. Storage I/O is outside DB transactions. Existing
+        issued tickets may remain usable for at most 60 seconds (K8).
+        503 ATTACHMENT_STORAGE_UNAVAILABLE covers missing/unavailable objects;
+        503 ATTACHMENT_SOURCE_UNAVAILABLE covers projection DB failure.
+        Never trusts caller-supplied WO/customer IDs; no query parameters accepted.
+      parameters:
+        - $ref: "#/components/parameters/ServiceRequestId"
+        - $ref: "#/components/parameters/AttachmentId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Download"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /reports/work-orders/overview:
+    get:
+      summary: Tổng quan theo thời gian và chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /reports/work-orders/records:
+    get:
+      summary: Danh sách lệnh trong kỳ
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /reports/work-orders:
+    get:
+      summary: Thống kê kỹ thuật viên theo lệnh
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /reports/work-orders/technicians/{technicianId}/work-orders:
+    get:
+      summary: Lệnh của kỹ thuật viên trong kỳ
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: technicianId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /reports/technicians:
+    get:
+      summary: Thống kê kỹ thuật viên
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /reports/technicians/{technicianId}/work-orders:
+    get:
+      summary: Danh sách lệnh theo kỹ thuật viên
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: technicianId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - report:read
+  /work-orders/tenant-review/staff/{id}:
+    get:
+      summary: Lệnh được giao cho nhân viên
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /work-orders/tenant-review/branch/{id}:
+    get:
+      summary: Tổng hợp lệnh của chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /work-orders/site-equipment/{id}:
+    get:
+      summary: Lịch sử làm việc tại cơ sở theo thiết bị
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - equipment:read_site
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorkOrderId:
+      name: workOrderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    TechnicianId:
+      name: technicianId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InventoryReservationsWorkOrderId:
+      name: workOrderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WorkorderAttachmentsWorkOrderId:
+      in: path
+      name: workOrderId
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      description: UUID scoped by tenant, uploader and PREPARE or FINALIZE operation. PREPARE spans WO/report; parent
+        is in the fingerprint, not the key scope. Identical payload follows state-specific replay rules above;
+        another target/body is 409 IDEMPOTENCY_KEY_REUSED after target authorization. Never extends intent
+        expiry. Fingerprint normalization is defined in.
+      schema:
+        type: string
+        format: uuid
+    UploadId:
+      in: path
+      name: uploadId
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WorkorderAttachmentsPage:
+      in: query
+      name: page
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    WorkorderAttachmentsPageSize:
+      in: query
+      name: pageSize
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    AttachmentId:
+      in: path
+      name: attachmentId
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ServiceRequestId:
+      in: path
+      name: serviceRequestId
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    WorkOrderSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - from
+        - to
+        - timezone
+        - createdCount
+        - createdByStatus
+        - completedCount
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        timezone:
+          type: string
+          const: Asia/Ho_Chi_Minh
+        createdCount:
+          type: integer
+          minimum: 0
+        completedCount:
+          type: integer
+          minimum: 0
+        createdByStatus:
+          type: object
+          additionalProperties: false
+          required:
+            - CREATED
+            - ASSIGNED
+            - ACCEPTED
+            - TRAVELLING
+            - IN_PROGRESS
+            - ON_HOLD
+            - COMPLETED
+            - CANCELLED
+          properties:
+            CREATED:
+              type: integer
+              minimum: 0
+            ASSIGNED:
+              type: integer
+              minimum: 0
+            ACCEPTED:
+              type: integer
+              minimum: 0
+            TRAVELLING:
+              type: integer
+              minimum: 0
+            IN_PROGRESS:
+              type: integer
+              minimum: 0
+            ON_HOLD:
+              type: integer
+              minimum: 0
+            COMPLETED:
+              type: integer
+              minimum: 0
+            CANCELLED:
+              type: integer
+              minimum: 0
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details: {}
+    WorkOrderType:
+      type: string
+      enum:
+        - REPAIR
+        - WARRANTY
+        - MAINTENANCE
+        - INSPECTION
+    Priority:
+      type: string
+      enum:
+        - LOW
+        - NORMAL
+        - HIGH
+        - URGENT
+    PageMeta:
+      type: object
+      required:
+        - page
+        - pageSize
+        - total
+      properties:
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    WorkOrder:
+      type: object
+      required:
+        - id
+        - workOrderNo
+        - equipmentId
+        - customerId
+        - type
+        - title
+        - priority
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        branchId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Responsible branch; null is the central allocation queue
+        id:
+          type: string
+          format: uuid
+        workOrderNo:
+          type: string
+          examples:
+            - WO-2026-0001
+        serviceRequestId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        maintenanceTaskId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        customerSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        locationId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        type:
+          $ref: "#/components/schemas/WorkOrderType"
+        title:
+          type: string
+        priority:
+          $ref: "#/components/schemas/Priority"
+        status:
+          $ref: "#/components/schemas/WorkOrderStatus"
+        scheduledStart:
+          type:
+            - string
+            - "null"
+          format: date-time
+        scheduledEnd:
+          type:
+            - string
+            - "null"
+          format: date-time
+        currentTechnicianId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Technician of the ASSIGNED / ACCEPTED assignment
+        currentTechnicianName:
+          type:
+            - string
+            - "null"
+          description: Optional current Identity name; null if lookup unavailable
+        currentTechnicianEmployeeCode:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateWorkOrder:
+      type: object
+      additionalProperties: false
+      required:
+        - serviceRequestId
+      properties:
+        serviceRequestId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - REPAIR
+            - WARRANTY
+            - INSPECTION
+          description: Onsite requests require REPAIR. Independent inspections require REVIEWING or ACCEPTED.
+        title:
+          type: string
+          maxLength: 200
+          description: "Default: the request title (Service Request reference)"
+        description:
+          type: string
+        priority:
+          $ref: "#/components/schemas/Priority"
+        scheduledStart:
+          type: string
+          format: date-time
+        scheduledEnd:
+          type: string
+          format: date-time
+    WorkOrderDetail:
+      allOf:
+        - $ref: "#/components/schemas/WorkOrder"
+        - type: object
+          properties:
+            description:
+              type:
+                - string
+                - "null"
+            createdBy:
+              type:
+                - string
+                - "null"
+              format: uuid
+              description: NULL when created by the system from MaintenanceTaskDue ( D5)
+            startedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            completedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            cancelledAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            currentAssignment:
+              oneOf:
+                - $ref: "#/components/schemas/Assignment"
+                - type: "null"
+            serviceReportId:
+              type:
+                - string
+                - "null"
+              format: uuid
+            allowedActions:
+              type: array
+              description: Actions the caller may perform now (drives the web and mobile buttons)
+              items:
+                type: string
+                examples:
+                  - assign
+                  - accept
+                  - start
+                  - complete
+                  - cancel
+    WorkOrderPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+        priority:
+          $ref: "#/components/schemas/Priority"
+        scheduledStart:
+          type:
+            - string
+            - "null"
+          format: date-time
+        scheduledEnd:
+          type:
+            - string
+            - "null"
+          format: date-time
+    ServiceReportInput:
+      type: object
+      additionalProperties: false
+      required:
+        - problemDescription
+        - solution
+        - result
+        - customerSummary
+      properties:
+        problemDescription:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        rootCause:
+          type: string
+          maxLength: 5000
+        solution:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        result:
+          $ref: "#/components/schemas/ReportResult"
+        unresolvedReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: |-
+            Mandatory when result is UNRESOLVED. Explains the reason why the technician
+            could not resolve the issue, enabling manager escalation.
+        customerSummary:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: |-
+            What was done, written for the customer ( D6a); shown on the
+            Service Request. Never internal notes. Stored in
+            `service_reports.customer_note`.
+        signOff:
+          $ref: "#/components/schemas/SignOffInput"
+    ServiceReport:
+      type: object
+      required:
+        - id
+        - workOrderId
+        - technicianId
+        - problemDescription
+        - solution
+        - result
+        - customerSummary
+        - submittedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        workOrderId:
+          type: string
+          format: uuid
+        technicianId:
+          type: string
+          format: uuid
+        problemDescription:
+          type: string
+        rootCause:
+          type:
+            - string
+            - "null"
+        solution:
+          type: string
+        result:
+          $ref: "#/components/schemas/ReportResult"
+        unresolvedReason:
+          type:
+            - string
+            - "null"
+        customerSummary:
+          type: string
+        submittedAt:
+          type: string
+          format: date-time
+        signOff:
+          $ref: "#/components/schemas/SignOff"
+    SignOffInput:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - SIGNED
+            - CUSTOMER_ABSENT
+            - CUSTOMER_REFUSED
+            - NOT_APPLICABLE
+        signerName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Mandatory when status is SIGNED.
+        signerTitle:
+          type: string
+          maxLength: 100
+        signerPhone:
+          type: string
+          maxLength: 30
+        signatureAttachmentId:
+          type: string
+          format: uuid
+        notes:
+          type: string
+          maxLength: 2000
+          description: Mandatory when status is CUSTOMER_REFUSED or CUSTOMER_ABSENT.
+    StatusChange:
+      type: object
+      required:
+        - id
+        - newStatus
+        - changedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        oldStatus:
+          oneOf:
+            - $ref: "#/components/schemas/WorkOrderStatus"
+            - type: "null"
+        newStatus:
+          $ref: "#/components/schemas/WorkOrderStatus"
+        changedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: NULL when changed by an event
+        reason:
+          type:
+            - string
+            - "null"
+        changedAt:
+          type: string
+          format: date-time
+    Assignment:
+      type: object
+      required:
+        - id
+        - technicianId
+        - assignedBy
+        - status
+        - assignedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        technicianId:
+          type: string
+          format: uuid
+        technicianUserId:
+          type: string
+          format: uuid
+        technicianName:
+          type:
+            - string
+            - "null"
+          description: Optional current name on assignment history reads; no historical name snapshot exists
+        technicianEmployeeCode:
+          type:
+            - string
+            - "null"
+        assignedByName:
+          type:
+            - string
+            - "null"
+        assignedBy:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/AssignmentStatus"
+        assignedAt:
+          type: string
+          format: date-time
+        acceptedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        rejectedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        unassignedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        rejectionReason:
+          type:
+            - string
+            - "null"
+    WorkLog:
+      type: object
+      required:
+        - id
+        - actorUserId
+        - eventType
+        - createdAt
+      properties:
+        actorName:
+          type:
+            - string
+            - "null"
+          description: Optional current Identity name
+        id:
+          type: string
+          format: uuid
+        actorUserId:
+          type: string
+          format: uuid
+        technicianId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        eventType:
+          type: string
+          description: NOTE, or the transition name (ASSIGN, ACCEPT, START, HOLD, …)
+        note:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+          format: date-time
+    TechnicianStatus:
+      type: string
+      enum:
+        - AVAILABLE
+        - BUSY
+        - OFF_DUTY
+        - INACTIVE
+      description: BUSY = at least one ACCEPTED assignment, kept by the service ( D11)
+    Technician:
+      type: object
+      required:
+        - id
+        - userId
+        - branchId
+        - employeeCode
+        - status
+        - skills
+      properties:
+        fullName:
+          type:
+            - string
+            - "null"
+          description: Optional current name from tenant-scoped Identity batch lookup
+        branchName:
+          type:
+            - string
+            - "null"
+        branchCode:
+          type:
+            - string
+            - "null"
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        branchId:
+          type: string
+          format: uuid
+        employeeCode:
+          type: string
+        status:
+          $ref: "#/components/schemas/TechnicianStatus"
+        skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/TechnicianSkillView"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TechnicianInput:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+        - branchId
+        - employeeCode
+      properties:
+        userId:
+          type: string
+          format: uuid
+        branchId:
+          type: string
+          format: uuid
+        employeeCode:
+          type: string
+          maxLength: 50
+        status:
+          $ref: "#/components/schemas/ManualTechnicianStatus"
+    ManualTechnicianStatus:
+      type: string
+      enum:
+        - AVAILABLE
+        - OFF_DUTY
+        - INACTIVE
+      description: Statuses a manager may set ( D11)
+    TechnicianSkill:
+      type: object
+      additionalProperties: false
+      required:
+        - skillId
+      properties:
+        skillId:
+          type: string
+          format: uuid
+        level:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          maximum: 5
+    Skill:
+      type: object
+      required:
+        - id
+        - code
+        - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type:
+            - string
+            - "null"
+    SkillInput:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - name
+      properties:
+        code:
+          type: string
+          pattern: ^[A-Z0-9][A-Z0-9_-]{0,49}$
+        name:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+    WorkOrderRef:
+      type: object
+      required:
+        - id
+        - workOrderNo
+        - status
+        - equipmentId
+        - customerId
+      properties:
+        id:
+          type: string
+          format: uuid
+        workOrderNo:
+          type: string
+        status:
+          $ref: "#/components/schemas/WorkOrderStatus"
+        serviceRequestId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        maintenanceTaskId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        currentTechnicianId:
+          type:
+            - string
+            - "null"
+          format: uuid
+    ReservationRequest:
+      type: object
+      required:
+        - requestId
+        - fingerprint
+      properties:
+        requestId:
+          type: string
+          format: uuid
+          description: Exact Inventory idempotency key
+        fingerprint:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+    Checklist:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          maxItems: 60
+          items:
+            $ref: "#/components/schemas/ChecklistItem"
+        results:
+          type: array
+          maxItems: 60
+          items:
+            $ref: "#/components/schemas/ChecklistResult"
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        canEdit:
+          type: boolean
+      required:
+        - items
+        - results
+        - version
+        - canEdit
+    ModelServicePoliciesError:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          maxLength: 200
+        message:
+          type: string
+          maxLength: 10000
+        details:
+          type: object
+      required:
+        - code
+        - message
+    ChecklistCommand:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        results:
+          type: array
+          maxItems: 60
+          items:
+            $ref: "#/components/schemas/ChecklistResult"
+      required:
+        - expectedVersion
+        - results
+    Visibility:
+      type: string
+      enum:
+        - INTERNAL
+        - CUSTOMER
+    PublishedPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - page
+        - pageSize
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublishedAttachment"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+          minimum: 0
+    WorkOrderStatus:
+      type: string
+      enum:
+        - CREATED
+        - ASSIGNED
+        - ACCEPTED
+        - TRAVELLING
+        - IN_PROGRESS
+        - ON_HOLD
+        - COMPLETED
+        - CANCELLED
+    ReportResult:
+      type: string
+      enum:
+        - RESOLVED
+        - PARTIALLY_RESOLVED
+        - UNRESOLVED
+    SignOff:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - SIGNED
+            - CUSTOMER_ABSENT
+            - CUSTOMER_REFUSED
+            - NOT_APPLICABLE
+        signerName:
+          type:
+            - string
+            - "null"
+        signerTitle:
+          type:
+            - string
+            - "null"
+        signerPhone:
+          type:
+            - string
+            - "null"
+        signedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        signatureAttachmentId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        notes:
+          type:
+            - string
+            - "null"
+    AssignmentStatus:
+      type: string
+      enum:
+        - ASSIGNED
+        - ACCEPTED
+        - REJECTED
+        - REMOVED
+        - COMPLETED
+    TechnicianSkillView:
+      type: object
+      required:
+        - skillId
+        - code
+        - name
+      properties:
+        skillId:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        level:
+          type:
+            - integer
+            - "null"
+    Reservation:
+      allOf:
+        - $ref: "#/components/schemas/ReservationRequest"
+        - type: object
+          required:
+            - workOrderId
+            - state
+          properties:
+            workOrderId:
+              type: string
+              format: uuid
+            state:
+              type: string
+              enum:
+                - HELD
+                - COMMITTED
+                - RELEASED
+    ChecklistItem:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 200
+        action:
+          type: string
+          enum:
+            - SAFETY_CHECK
+            - INSPECT
+            - MEASURE
+            - CLEAN
+            - LUBRICATE
+            - TIGHTEN
+            - ADJUST
+            - CALIBRATE
+            - REPLACE
+            - TEST
+        instructions:
+          type: string
+          maxLength: 2000
+        required:
+          type: boolean
+        allowNotApplicable:
+          type: boolean
+      required:
+        - id
+        - title
+        - action
+        - instructions
+        - required
+        - allowNotApplicable
+    ChecklistResult:
+      type: object
+      additionalProperties: false
+      properties:
+        correction:
+          type: object
+          description: A failed maintenance check re-tested as PASSED. REPLACE requires a verified issued line. Internal
+            notes are not published.
+          additionalProperties: false
+          required:
+            - method
+            - before
+            - after
+          properties:
+            method:
+              type: string
+              enum:
+                - ADJUST
+                - REPLACE
+            before:
+              type: string
+              maxLength: 200
+            after:
+              type: string
+              maxLength: 200
+            part:
+              type: string
+              maxLength: 400
+              readOnly: true
+            usageId:
+              type: string
+              format: uuid
+        itemId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - NOT_DONE
+            - DONE
+            - PASSED
+            - FAILED
+            - NOT_APPLICABLE
+        note:
+          type: string
+          maxLength: 2000
+      required:
+        - itemId
+        - status
+        - note
+    Attachment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - fileName
+        - mimeType
+        - sizeBytes
+        - visibility
+        - uploadedBy
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        mimeType:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+            - application/pdf
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        uploadedBy:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    PublishedAttachment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - fileName
+        - mimeType
+        - sizeBytes
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        mimeType:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+            - application/pdf
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+        createdAt:
+          type: string
+          format: date-time
+  responses:
+    WorkOrder:
+      description: The work order after the transition
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/WorkOrderDetail"
+    NotFound:
+      description: Not found or outside the caller's scope (WORK_ORDER_NOT_FOUND, TECHNICIAN_NOT_FOUND)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotAssignee:
+      description: NOT_ASSIGNED_TECHNICIAN — only the currently assigned technician may do this
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InvalidTransition:
+      description: INVALID_STATE_TRANSITION (details.from, details.action)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Reservation:
+      description: Exact durable reservation identity/state
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Reservation"
+    UploadTicket:
+      description: Signed PUT ticket; Cache-Control:no-store; never contains a bucket credential
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - uploadId
+              - method
+              - uploadUrl
+              - headers
+              - expiresAt
+            properties:
+              uploadId:
+                type: string
+                format: uuid
+              method:
+                type: string
+                const: PUT
+              uploadUrl:
+                type: string
+                format: uri
+              headers:
+                type: object
+                required:
+                  - Content-Type
+                additionalProperties:
+                  type: string
+                properties:
+                  Content-Type:
+                    type: string
+              expiresAt:
+                type: string
+                format: date-time
+    Error:
+      description: Scoped error; no SQL, storage credentials or object keys
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - code
+              - message
+            properties:
+              code:
+                type: string
+              message:
+                type: string
+              details:
+                type: object
+    Attachment:
+      description: Verified registered file, without storage key or a persistent download URL
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Attachment"
+    AttachmentPage:
+      description: Deterministic createdAt/id ascending order, scoped before pagination/count
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - items
+              - page
+              - pageSize
+              - total
+            properties:
+              items:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Attachment"
+              page:
+                type: integer
+              pageSize:
+                type: integer
+              total:
+                type: integer
+                minimum: 0
+    Download:
+      description: Short-lived signed GET capability; never forward the API bearer token to storage
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            const: no-store
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - downloadUrl
+              - expiresAt
+            properties:
+              downloadUrl:
+                type: string
+                format: uri
+              expiresAt:
+                type: string
+                format: date-time
+  requestBodies:
+    RequiredReason:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - reason
+            properties:
+              reason:
+                type: string
+                minLength: 1
+                maxLength: 2000
+    PrepareUpload:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - fileName
+              - mimeType
+              - sizeBytes
+              - checksumSha256
+            properties:
+              fileName:
+                type: string
+                minLength: 1
+                maxLength: 255
+                description: Basename only; reject path separators, dot paths, control characters and header injection. Never
+                  used as storage key.
+              mimeType:
+                type: string
+                enum:
+                  - image/jpeg
+                  - image/png
+                  - application/pdf
+              sizeBytes:
+                type: integer
+                minimum: 1
+                maximum: 10485760
+              checksumSha256:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+              visibility:
+                allOf:
+                  - $ref: "#/components/schemas/Visibility"
+                default: INTERNAL

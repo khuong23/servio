@@ -1,0 +1,398 @@
+.part-request-page {
+  display: grid;
+  gap: 1rem;
+}
+.part-request-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+.part-request-page label {
+  display: grid;
+  gap: 0.25rem;
+}
+.part-request-page input,
+.part-request-page select,
+.part-request-page textarea {
+  min-width: 0;
+  max-width: min(22rem, 100%);
+}
+.part-request-actions {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.part-request-list {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.part-request-list li {
+  border: 1px solid var(--ws-border, #dce4ed);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.part-request-page details > summary {
+  cursor: pointer;
+}
+
+/* Keep the request workflow readable inside both the work order and inventory views. */
+.workshop-shell .part-request-page {
+  max-width: 1120px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.workshop-shell .part-request-page h1 { margin: 0; }
+.workshop-shell .part-request-page h2 { margin: 0; font-size: 20px; }
+.workshop-shell .part-request-page p { margin: 0; }
+.workshop-shell .part-request-page :is(input, select, textarea) {
+  width: 100%;
+  max-width: none;
+  min-height: 42px;
+  box-sizing: border-box;
+}
+.workshop-shell .part-request-page textarea { min-height: 88px; resize: vertical; }
+.workshop-shell .part-request-page label { min-width: 0; font-size: 13px; font-weight: 600; }
+.workshop-shell .part-request-page button { width: fit-content; min-height: 40px; padding: 9px 16px; font-size: 13px; }
+
+.part-request-page .part-request-list { gap: 10px; }
+.part-request-page .part-request-list li {
+  padding: 16px 18px;
+  background: var(--shop-paper, #fff);
+  border-color: var(--shop-line, #dce4ed);
+  border-radius: 10px;
+}
+
+.part-request-page .part-request-row-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.part-request-row-header a { font-size: 16px; font-weight: 700; }
+.part-request-page .part-request-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--shop-soft, #edf2ed);
+  color: var(--shop-ink, #253b2d);
+  font-size: 12px;
+  font-weight: 700;
+}
+.part-request-page .part-request-row-meta { color: var(--shop-muted, #607083); font-size: 13px; }
+.part-request-page .part-request-row-meta span { margin: 0 5px; }
+.part-request-page .part-request-row-reason { color: var(--shop-ink, #253b2d); }
+
+.part-request-page .part-request-section-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.part-request-page .part-request-section-header p { margin-top: 5px; color: var(--shop-muted, #607083); }
+.part-request-page .part-request-section-header a { align-self: center; font-weight: 650; }
+.part-request-page .part-request-create-actions {
+  padding: 18px 20px 20px;
+  background: var(--shop-paper, #fff);
+  border: 1px solid var(--shop-line, #dce4ed);
+  border-radius: 10px;
+}
+.part-request-page .part-request-create-actions legend { padding: 0 8px; font-size: 15px; font-weight: 700; }
+
+.part-request-page .part-request-create {
+  border: 1px solid var(--shop-line, #dce4ed);
+  border-radius: 10px;
+  background: var(--shop-paper, #fff);
+  overflow: hidden;
+}
+.part-request-page .part-request-create > summary {
+  padding: 15px 20px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.part-request-page .part-request-create[open] > summary { border-bottom: 1px solid var(--shop-line, #dce4ed); }
+.part-request-page .part-request-create-form { padding: 18px 20px 20px; }
+.part-request-page .part-request-create-actions { padding: 0; border: 0; }
+.part-request-page .part-request-create-actions > p { color: var(--shop-muted, #607083); }
+.part-request-page .part-request-create-line {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(130px, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  padding: 14px;
+  background: var(--shop-soft, #f5f7f4);
+  border-radius: 8px;
+}
+.part-request-page .part-request-create-line > div,
+.part-request-page .part-request-create-line > label { width: 100%; }
+.part-request-page .part-request-create-actions > label { max-width: 720px; }
+.workshop-shell .part-request-page .part-request-primary {
+  background: var(--shop-accent, #355b40);
+  border-color: var(--shop-accent, #355b40);
+  color: #fff;
+  font-weight: 700;
+}
+.workshop-shell .part-request-page .part-request-primary:hover:not(:disabled) {
+  background: var(--shop-hover, #294a35);
+  border-color: var(--shop-hover, #294a35);
+  color: #fff;
+}
+
+/* The work order section follows the full-width detail layout. */
+.workshop-shell .sd-page .part-request-workorder {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  gap: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.workshop-shell .part-request-workorder h2 { font-size: 15px; }
+.workshop-shell .part-request-workorder label { font-size: 11px; }
+.workshop-shell .part-request-workorder :is(input, select, textarea) {
+  min-height: 36px;
+  font-size: 12px;
+}
+.workshop-shell .part-request-workorder textarea { min-height: 72px; }
+.workshop-shell .part-request-workorder button {
+  min-height: 34px;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+.part-request-workorder .part-request-section-header {
+  align-items: center;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--shop-line, #dce4ed);
+}
+.part-request-workorder .part-request-section-header p { font-size: 12px; }
+.part-request-workorder .part-request-section-header a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 11px;
+  border: 1px solid var(--shop-line, #dce4ed);
+  border-radius: 8px;
+  text-decoration: none;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.part-request-workorder .part-request-section-header a:hover {
+  background: var(--shop-soft, #f5f7f4);
+}
+.part-request-workorder .part-request-workorder-list {
+  gap: 0;
+  padding: 2px 20px;
+}
+.part-request-workorder .part-request-workorder-list li {
+  display: grid;
+  gap: 3px;
+  padding: 11px 0;
+  border: 0;
+  border-bottom: 1px solid var(--shop-line, #dce4ed);
+  border-radius: 0;
+}
+.part-request-workorder .part-request-workorder-list li:last-child { border-bottom: 0; }
+.part-request-workorder .part-request-workorder-list .part-request-row-header a {
+  font-size: 12px;
+  font-weight: 700;
+}
+.part-request-workorder .part-request-badge { padding: 2px 7px; font-size: 10px; }
+.part-request-workorder .part-request-row-meta { font-size: 11px; }
+.part-request-workorder .part-request-workorder-empty {
+  padding: 16px 20px;
+  color: var(--shop-muted, #607083);
+}
+.part-request-workorder .part-request-create {
+  margin: 8px 20px 18px;
+  background: var(--shop-paper, #fff);
+  border-radius: 8px;
+}
+.part-request-workorder .part-request-create:not([open]) { justify-self: start; }
+.part-request-workorder .part-request-create[open] { justify-self: stretch; }
+.workshop-shell .sd-page .part-request-workorder .part-request-create > summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  list-style: none;
+  color: var(--shop-accent, #355b40);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.part-request-workorder .part-request-create > summary::-webkit-details-marker { display: none; }
+.part-request-workorder .part-request-create > summary::before {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+.part-request-workorder .part-request-create[open] > summary::before { transform: rotate(45deg); }
+.part-request-workorder .part-request-create > summary:hover { background: var(--shop-soft, #f5f7f4); }
+.part-request-workorder .part-request-create-form {
+  width: min(100%, 760px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding: 14px 16px 16px;
+  background: var(--shop-paper, #fff);
+}
+.part-request-workorder .part-request-create-actions { gap: 10px; }
+.part-request-workorder .part-request-create-actions legend { font-size: 13px; }
+.part-request-workorder .part-request-create-line {
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 180px) auto;
+  padding: 10px;
+}
+@media (max-width: 700px) {
+  .part-request-page .part-request-create-line { grid-template-columns: 1fr; }
+
+  .part-request-page .part-request-list li { padding: 14px; }
+  .part-request-workorder .part-request-section-header { padding: 14px 16px; }
+  .part-request-workorder .part-request-workorder-list { padding: 2px 16px; }
+  .part-request-workorder .part-request-workorder-list li { padding: 10px 0; }
+  .part-request-workorder .part-request-create { margin: 8px 16px 16px; }
+  .part-request-workorder .part-request-create-line { grid-template-columns: 1fr; }
+}
+
+.part-request-page .part-request-toolbar {
+  align-items: end;
+  gap: 12px;
+}
+.part-request-toolbar > label,
+.part-request-toolbar > div {
+  flex: 1 1 170px;
+  max-width: 310px;
+}
+.part-request-page .part-request-filter-note {
+  margin: 12px 20px;
+  color: var(--shop-muted, #596762);
+}
+.part-request-queue-reason {
+  max-width: 36ch;
+}
+.part-request-record .part-request-detail-actions {
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.part-request-detail-lines,
+.part-request-return {
+  display: grid;
+  gap: 16px;
+}
+.part-request-detail-lines,
+.part-request-history__events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.part-request-detail-lines > li {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.part-request-detail-lines > li + li,
+.part-request-decision-actions {
+  border-top: 1px solid var(--shop-line, #cdd4cb);
+  padding-top: 14px;
+}
+.part-request-line-heading,
+.part-request-history__event-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+.part-request-line-heading h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.part-request-line-heading p,
+.part-request-origin span,
+.part-request-history__events time {
+  color: var(--shop-muted, #596762);
+  font-size: 12px;
+}
+.part-request-origin {
+  display: grid;
+}
+.part-request-record :is(.part-request-summary-facts, .part-request-amounts) .sd-facts {
+  gap: 10px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+}
+.part-request-record .part-request-amounts .sd-facts dd {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.part-request-record :is(.part-request-movement-form, .part-request-decision-form) {
+  align-items: end;
+  gap: 12px 16px;
+  padding: 14px;
+  border: 1px solid var(--shop-line, #cdd4cb);
+  border-radius: var(--shop-radius, 3px);
+}
+.part-request-record :is(.part-request-decision-actions, form .ws-actions) {
+  justify-content: flex-end;
+}
+.part-request-history {
+  margin-top: 14px;
+  border-top: 1px solid var(--shop-line, #cdd4cb);
+}
+.workshop-shell .part-request-record .part-request-history > summary {
+  padding: 10px 0 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--shop-accent, #a74b26);
+}
+.part-request-history__body {
+  padding-top: 8px;
+}
+.part-request-history__events > li {
+  padding: 9px 0;
+}
+.part-request-history__events strong {
+  color: var(--shop-ink, #242e2d);
+}
+.part-request-history__events p {
+  color: var(--shop-muted, #596762);
+}
+.part-request-history__events > li + li {
+  border-top: 1px solid var(--shop-line, #cdd4cb);
+}
+@media (max-width: 700px) {
+  .part-request-toolbar > label,
+  .part-request-toolbar > div {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .part-request-queue-reason {
+    max-width: none;
+  }
+  .part-request-record :is(.part-request-summary-facts, .part-request-amounts) .sd-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.handover-panel {
+  padding: 1rem;
+  border: 1px solid var(--ws-border, #d0d7ce);
+  border-radius: 8px;
+  background: var(--ws-surface, #fff);
+  display: grid;
+  justify-items: start;
+  gap: .75rem;
+}
+.handover-panel p { margin: 0; line-height: 1.55; }
+.handover-panel .ws-actions { margin-top: .75rem; flex-wrap: wrap; }
+.handover-support > summary { cursor: pointer; padding: 1rem; font-weight: 600; }

@@ -1,0 +1,269 @@
+openapi: 3.1.0
+info:
+  title: Servio · notification
+  version: 1.0.0
+  description: |
+    ### Hộp thông báo
+    Đọc danh sách qua `GET /notifications` và số chưa đọc qua `GET /notifications/unread-count`. Dùng `PATCH /notifications/{notificationId}/read` để đánh dấu đã đọc.
+
+    ### Người nhận
+    Thông báo thuộc tài khoản nhận trong đúng tenant. Khi quản lý cơ sở nhận máy, quản trị khách hàng được thông báo. Khi mở liên kết từ thông báo, dịch vụ sở hữu hồ sơ kiểm tra lại quyền truy cập hiện tại.
+servers:
+  - url: /api
+security:
+  - bearer: []
+paths:
+  /notifications:
+    get:
+      tags:
+        - Notifications
+      summary: List notifications for the authenticated user
+      description: The server derives tenantId and recipientUserId from the access token; caller-supplied ownership
+        filters are not accepted.
+      x-permissions:
+        - notification:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: readStatus
+          in: query
+          description: Filter by read state; omitted means all.
+          schema:
+            type: string
+            enum:
+              - ALL
+              - READ
+              - UNREAD
+            default: ALL
+        - name: createdFrom
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: createdTo
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: q
+          in: query
+          description: Literal case-insensitive search in title, rendered body, or event type.
+          schema:
+            type: string
+            maxLength: 100
+        - name: eventType
+          in: query
+          description: Case-insensitive event-type substring.
+          schema:
+            type: string
+            maxLength: 50
+        - name: resourceType
+          in: query
+          description: Filter by the allowlisted linked resource kind. The link does not grant access to that resource.
+          schema:
+            type: string
+            enum:
+              - EQUIPMENT_HANDOVER
+              - SERVICE_REQUEST
+              - WORK_ORDER
+              - EQUIPMENT
+              - STOCK
+              - CUSTOMER_ACCOUNT
+      responses:
+        "200":
+          description: Page of the authenticated user's notifications
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    required:
+                      - items
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Notification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /notifications/unread-count:
+    get:
+      tags:
+        - Notifications
+      summary: Count unread notifications for the authenticated user
+      x-permissions:
+        - notification:read
+      responses:
+        "200":
+          description: Unread count in the caller's own scope
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - unreadCount
+                properties:
+                  unreadCount:
+                    type: integer
+                    minimum: 0
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /notifications/{notificationId}/read:
+    parameters:
+      - name: notificationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags:
+        - Notifications
+      summary: Mark one of the authenticated user's notifications as read
+      description: Idempotent for an in-scope notification. Does not accept a recipient or tenant ID in the request.
+      x-permissions:
+        - notification:read
+      responses:
+        "200":
+          description: Notification after marking it read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Notification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+  schemas:
+    PageMeta:
+      type: object
+      required:
+        - page
+        - pageSize
+        - total
+      properties:
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    Notification:
+      type: object
+      required:
+        - id
+        - eventType
+        - title
+        - body
+        - resourceType
+        - resourceId
+        - createdAt
+        - readAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          description: Event type and version used to produce this notification.
+          examples:
+            - ServiceRequestStatusChanged.v1
+        title:
+          type: string
+          maxLength: 200
+        body:
+          type: string
+          maxLength: 1000
+          description: Rendered, allowlisted content appropriate to this recipient.
+        resourceType:
+          type:
+            - string
+            - "null"
+          enum:
+            - SERVICE_REQUEST
+            - WORK_ORDER
+            - EQUIPMENT
+            - STOCK
+            - null
+        resourceId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        readAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details: {}
+  responses:
+    BadRequest:
+      description: VALIDATION_FAILED
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: INVALID_ACCESS_TOKEN
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: FORBIDDEN or CUSTOMER_SCOPE_MISSING
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Not found or outside the authenticated user's scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

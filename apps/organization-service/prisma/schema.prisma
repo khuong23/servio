@@ -1,0 +1,427 @@
+// Organization Service — organization_db
+//
+// Source of truth for the table structure is prisma/migrations/0001_init
+// (copied from docs/erd/pbl6-schema-v3.1.sql). This file mirrors it for the
+// Prisma Client. Partial unique indexes and CHECK constraints live only in
+// the migration; see prisma/README.md before changing anything here.
+//
+// Children reference their parent with a composite key (tenant_id, parent_id)
+// so a row can never point to a parent of another tenant.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// status: ACTIVE | SUSPENDED | DISABLED. Soft-deleted with deleted_at.
+model Tenant {
+  id        String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code      String     @unique @db.VarChar(50)
+  name      String     @db.VarChar(200)
+  legalName String?    @map("legal_name") @db.VarChar(200)
+  taxCode   String?    @map("tax_code") @db.VarChar(30)
+  address   String?    @db.VarChar(500)
+  email     String?    @db.VarChar(255)
+  phone     String?    @db.VarChar(30)
+  contactName String?  @map("contact_name") @db.VarChar(150)
+  status    String     @default("ACTIVE") @db.VarChar(30)
+  /// Informational only; subscription management is out of MVP scope.
+  plan      String     @default("BASIC") @db.VarChar(50)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  upgradeRequests SubscriptionUpgradeRequest[]
+  branches  Branch[]
+  customers Customer[]
+  contracts TenantContract[]
+  subscriptionPeriods SubscriptionPeriod[]
+
+  @@map("tenants")
+}
+
+model TenantContract {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  number      String   @db.VarChar(100)
+  revision    Int      @default(1)
+  current     Boolean  @default(true) @map("is_current")
+  platformRepresentative String @map("platform_representative") @db.VarChar(150)
+  vendorRepresentative   String @map("vendor_representative") @db.VarChar(150)
+  signedOn    DateTime @map("signed_on") @db.Date
+  startsOn    DateTime @map("starts_on") @db.Date
+  endsOn      DateTime @map("ends_on") @db.Date
+  plan        String   @db.VarChar(50)
+  scope       String   @db.VarChar(2000)
+  limits      String?  @db.VarChar(1000)
+  support     String?  @db.VarChar(1000)
+  reason      String?  @db.VarChar(1000)
+  terminated  Boolean  @default(false)
+  recordedBy  String   @map("recorded_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  attachment  TenantContractAttachment?
+  subscriptionPeriod SubscriptionPeriod?
+
+  @@unique([tenantId, number, revision], map: "uq_tenant_contract_revision")
+  @@index([current, endsOn], map: "idx_tenant_contract_expiry")
+  @@map("tenant_contracts")
+}
+
+model TenantContractAttachment {
+  contractId String @id @map("contract_id") @db.Uuid
+  name       String @db.VarChar(200)
+  content    Bytes
+  contract   TenantContract @relation(fields: [contractId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@map("tenant_contract_attachments")
+}
+
+model SubscriptionPlan {
+  upgradeRequests SubscriptionUpgradeRequest[]
+  periods SubscriptionPeriod[]
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code String @unique @db.VarChar(50)
+  name String @db.VarChar(150)
+  description String? @db.VarChar(2000)
+  monthlyPrice Int @map("monthly_price")
+  equipmentLimit Int @map("equipment_limit")
+  userLimit Int @map("user_limit")
+  branchLimit Int @map("branch_limit")
+  active Boolean @default(true)
+  version Int @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  @@map("subscription_plans")
+}
+
+model SubscriptionPeriod {
+  upgradeRequests SubscriptionUpgradeRequest[] @relation("UpgradeSource")
+  completedUpgrades SubscriptionUpgradeRequest[] @relation("UpgradeCompletion")
+  scheduledUpgrades SubscriptionUpgradeRequest[] @relation("UpgradeSchedule")
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  plan SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  revision TenantContract @relation(fields: [sourceRevisionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  contractNumber String @map("contract_number") @db.VarChar(100)
+  sourceRevisionId String @unique @map("source_revision_id") @db.Uuid
+  planId String @map("plan_id") @db.Uuid
+  planCode String @map("plan_code") @db.VarChar(50)
+  planName String @map("plan_name") @db.VarChar(150)
+  listPrice Int @map("list_price")
+  monthlyPrice Int @map("monthly_price")
+  months Int
+  discountBps Int @map("discount_bps")
+  total BigInt
+  mrr BigInt
+  equipmentLimit Int @map("equipment_limit")
+  userLimit Int @map("user_limit")
+  branchLimit Int @map("branch_limit")
+  startsOn DateTime @map("starts_on") @db.Date
+  endsExclusive DateTime @map("ends_exclusive") @db.Date
+  primary Boolean @default(true) @map("is_primary")
+  terminatedAt DateTime? @map("terminated_at") @db.Timestamptz(3)
+  cancelled Boolean @default(false)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@index([tenantId, primary, startsOn, endsExclusive], map: "subscription_periods_tenant_id_is_primary_starts_on_ends_excl_i")
+  @@index([tenantId, contractNumber])
+  @@map("subscription_periods")
+}
+
+model PlatformAudit {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  tenantId String? @map("tenant_id") @db.Uuid
+  action String @db.VarChar(80)
+  targetId String @map("target_id") @db.Uuid
+  targetType String @map("target_type") @db.VarChar(50)
+  before Json?
+  after Json?
+  reason String? @db.VarChar(1000)
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  @@index([tenantId, occurredAt, id])
+  @@index([occurredAt, id])
+  @@map("platform_audits")
+}
+
+model SubscriptionRequest {
+  contactName String @map("contact_name") @db.VarChar(150)
+  contactEmail String @map("contact_email") @db.VarChar(254)
+  approvalFingerprint String? @map("approval_fingerprint") @db.VarChar(64)
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference String @unique @db.VarChar(30)
+  idempotencyKey String @unique @map("idempotency_key") @db.Uuid
+  fingerprint String @db.VarChar(64)
+  legalName String @map("legal_name") @db.VarChar(200)
+  taxCode String @map("tax_code") @db.VarChar(30)
+  adminEmail String @map("admin_email") @db.VarChar(254)
+  original Json
+  verified Json?
+  interestedPlanId String? @map("interested_plan_id") @db.Uuid
+  interestedPlanName String? @map("interested_plan_name") @db.VarChar(150)
+  consentVersion String @map("consent_version") @db.VarChar(30)
+  consentAt DateTime @default(now()) @map("consent_at") @db.Timestamptz(3)
+  status String @default("PENDING") @db.VarChar(20)
+  version Int @default(1)
+  notes String? @db.VarChar(2000)
+  reason String? @db.VarChar(1000)
+  reviewedBy String? @map("reviewed_by") @db.Uuid
+  tenantId String? @unique @map("tenant_id") @db.Uuid
+  contractId String? @unique @map("contract_id") @db.Uuid
+  invitationState String @default("NOT_REQUESTED") @map("invitation_state") @db.VarChar(30)
+  invitationUserId String? @map("invitation_user_id") @db.Uuid
+  invitationLease DateTime? @map("invitation_lease") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  @@index([status, createdAt, id])
+  @@index([taxCode, status])
+  @@index([adminEmail, status])
+  @@map("subscription_requests")
+}
+
+/// Internal branch of the equipment vendor (not a customer site).
+/// status: ACTIVE | INACTIVE.
+model Branch {
+  id              String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String                 @map("tenant_id") @db.Uuid
+  code            String                 @db.VarChar(50)
+  name            String                 @db.VarChar(150)
+  address         String
+  phone           String?                @db.VarChar(30)
+  email           String?                @db.VarChar(255)
+  status          String                 @default("ACTIVE") @db.VarChar(30)
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime?              @map("deleted_at") @db.Timestamptz(6)
+  tenant          Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  servicedSites   CustomerSite[]
+  userAssignments BranchUserAssignment[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, status], map: "idx_branches_tenant_status")
+  @@map("branches")
+}
+
+/// Business served by a tenant; not a tenant itself. status: ACTIVE | INACTIVE.
+model Customer {
+  id          String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String                   @map("tenant_id") @db.Uuid
+  code        String                   @db.VarChar(50)
+  name        String                   @db.VarChar(200)
+  taxCode     String?                  @map("tax_code") @db.VarChar(50)
+  phone       String?                  @db.VarChar(30)
+  email       String?                  @db.VarChar(255)
+  address     String?
+  status      String                   @default("ACTIVE") @db.VarChar(30)
+  createdAt   DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime?                @map("deleted_at") @db.Timestamptz(6)
+  tenant      Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  sites       CustomerSite[]
+  contacts    CustomerContact[]
+  memberships CustomerUserMembership[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@index([tenantId, status], map: "idx_customers_tenant_status")
+  @@map("customers")
+}
+
+/// Physical location of a customer. Latitude/longitude ranges are CHECKed in SQL.
+model CustomerSite {
+  members CustomerSiteMember[]
+  routingVersion           Int               @default(0) @map("routing_version")
+  id                       String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId                 String            @map("tenant_id") @db.Uuid
+  customerId               String            @map("customer_id") @db.Uuid
+  code                     String            @db.VarChar(50)
+  name                     String            @db.VarChar(150)
+  address                  String
+  latitude                 Decimal?          @db.Decimal(9, 6)
+  longitude                Decimal?          @db.Decimal(9, 6)
+  defaultServicingBranchId String?           @map("default_servicing_branch_id") @db.Uuid
+  status                   String            @default("ACTIVE") @db.VarChar(30)
+  createdAt                DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt                DateTime?         @map("deleted_at") @db.Timestamptz(6)
+  customer                 Customer          @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+  defaultServicingBranch   Branch?           @relation(fields: [tenantId, defaultServicingBranchId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+  locations                Location[]
+  contacts                 CustomerContact[]
+  memberships              CustomerUserMembership[]
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@unique([customerId, id])
+  @@index([customerId, status], map: "idx_customer_sites_customer")
+  @@map("customer_sites")
+}
+
+/// Hierarchical location inside a site; the parent must be in the same site.
+/// type: BUILDING | FLOOR | ROOM | AREA. Deeper cycles are rejected by the service.
+model Location {
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String       @map("tenant_id") @db.Uuid
+  customerSiteId String       @map("customer_site_id") @db.Uuid
+  parentId       String?      @map("parent_id") @db.Uuid
+  code           String?      @db.VarChar(50)
+  name           String       @db.VarChar(150)
+  type           String       @db.VarChar(30)
+  description    String?
+  status         String       @default("ACTIVE") @db.VarChar(30)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime?    @map("deleted_at") @db.Timestamptz(6)
+  customerSite   CustomerSite @relation(fields: [tenantId, customerSiteId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+  parent         Location?    @relation("LocationTree", fields: [customerSiteId, parentId], references: [customerSiteId, id], onDelete: Restrict, onUpdate: NoAction)
+  children       Location[]   @relation("LocationTree")
+
+  @@unique([customerSiteId, id])
+  @@index([customerSiteId, parentId], map: "idx_locations_site_parent")
+  @@index([tenantId, customerSiteId], map: "idx_locations_tenant")
+  @@map("locations")
+}
+
+/// At most one live primary contact per customer (partial unique index in SQL).
+model CustomerContact {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String        @map("tenant_id") @db.Uuid
+  customerId     String        @map("customer_id") @db.Uuid
+  customerSiteId String?       @map("customer_site_id") @db.Uuid
+  code           String?       @db.VarChar(50)
+  name           String        @db.VarChar(150)
+  email          String?       @db.VarChar(255)
+  phone          String?       @db.VarChar(30)
+  position       String?       @db.VarChar(100)
+  isPrimary      Boolean       @default(false) @map("is_primary")
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime?     @map("deleted_at") @db.Timestamptz(6)
+  customer       Customer      @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+  customerSite   CustomerSite? @relation(fields: [customerId, customerSiteId], references: [customerId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([tenantId, customerId], map: "idx_customer_contacts_customer")
+  @@map("customer_contacts")
+}
+
+/// user_id is a TENANT_STAFF account of the same tenant (validated via Identity API).
+/// At most one primary branch per user (partial unique index in SQL).
+model BranchUserAssignment {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  /// Logical reference to identity_db.users.id
+  userId    String   @map("user_id") @db.Uuid
+  isPrimary Boolean  @default(false) @map("is_primary")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  branch    Branch   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([branchId, userId])
+  @@index([userId], map: "idx_branch_user_assignments_user")
+  @@map("branch_user_assignments")
+}
+
+/// Links a CUSTOMER account to one Customer. Not a source of authorization:
+/// Customer Admin / Customer User roles live in Identity.
+model CustomerUserMembership {
+  sites CustomerSiteMember[]
+  membershipKind String @default("MEMBER") @map("membership_kind") @db.VarChar(20)
+  revision Int @default(1)
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  customerSiteId String? @map("customer_site_id") @db.Uuid
+  /// Logical reference to identity_db.users.id; one Customer per account.
+  userId     String   @unique @map("user_id") @db.Uuid
+  status     String   @default("ACTIVE") @db.VarChar(30)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  customer   Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction)
+  customerSite CustomerSite? @relation(fields: [customerId, customerSiteId], references: [customerId, id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([tenantId, customerId, status], map: "idx_customer_user_memberships_customer")
+  @@index([tenantId, customerSiteId, status], map: "idx_customer_user_memberships_site")
+  @@map("customer_user_memberships")
+}
+
+/// Transactional outbox; id is the event id sent to consumers.
+/// status: PENDING | PUBLISHED | FAILED.
+model OutboxEvent {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String?   @map("tenant_id") @db.Uuid
+  aggregateType String    @map("aggregate_type") @db.VarChar(50)
+  aggregateId   String    @map("aggregate_id") @db.Uuid
+  eventType     String    @map("event_type") @db.VarChar(100)
+  eventVersion  Int       @default(1) @map("event_version") @db.SmallInt
+  payload       Json
+  status        String    @default("PENDING") @db.VarChar(20)
+  attemptCount  Int       @default(0) @map("attempt_count")
+  lastError     String?   @map("last_error")
+  availableAt   DateTime  @default(now()) @map("available_at") @db.Timestamptz(6)
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+
+  @@map("outbox_events")
+}
+
+
+/// Upgrade proposals do not change the signed subscription. One open request per tenant (SQL partial index).
+model SubscriptionUpgradeRequest {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  sourcePeriodId String @map("source_period_id") @db.Uuid
+  targetPlanId String @map("target_plan_id") @db.Uuid
+  requestedBy String @map("requested_by") @db.Uuid
+  idempotencyKey String @unique @map("idempotency_key") @db.Uuid
+  reason String @db.VarChar(1000)
+  contactName String @map("contact_name") @db.VarChar(150)
+  contactEmail String @map("contact_email") @db.VarChar(254)
+  snapshot Json
+  status String @default("PENDING") @db.VarChar(20)
+  effectiveMode String? @map("effective_mode") @db.VarChar(20)
+  effectiveOn DateTime? @map("effective_on") @db.Date
+  agreedMonthlyPrice Int? @map("agreed_monthly_price")
+  agreedDiscountBps Int? @map("agreed_discount_bps")
+  proratedAdjustment BigInt? @map("prorated_adjustment")
+  approvedAt DateTime? @map("approved_at") @db.Timestamptz(3)
+  addendumNumber String? @map("addendum_number") @db.VarChar(100)
+  addendumSignedOn DateTime? @map("addendum_signed_on") @db.Date
+  appliedAt DateTime? @map("applied_at") @db.Timestamptz(3)
+  scheduledPeriodId String? @map("scheduled_period_id") @db.Uuid
+  scheduledPeriod SubscriptionPeriod? @relation("UpgradeSchedule", fields: [scheduledPeriodId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  version Int @default(1)
+  response String? @db.VarChar(1000)
+  reviewedBy String? @map("reviewed_by") @db.Uuid
+  completedPeriodId String? @map("completed_period_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  sourcePeriod SubscriptionPeriod @relation("UpgradeSource", fields: [sourcePeriodId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  completedPeriod SubscriptionPeriod? @relation("UpgradeCompletion", fields: [completedPeriodId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  targetPlan SubscriptionPlan @relation(fields: [targetPlanId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  @@index([status, createdAt, id])
+  @@index([tenantId, createdAt, id])
+  @@map("subscription_upgrade_requests")
+}
+
+model CustomerSiteMember {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  customerId String @map("customer_id") @db.Uuid
+  customerSiteId String @map("customer_site_id") @db.Uuid
+  fullName String @map("full_name")
+  status String @default("PENDING")
+  reviewedBy String? @map("reviewed_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  membership CustomerUserMembership @relation(fields:[membershipId], references:[id], onDelete:Cascade)
+  site CustomerSite @relation(fields:[customerId,customerSiteId], references:[customerId,id],onDelete:Cascade,onUpdate:NoAction)
+  @@unique([membershipId,customerSiteId])
+  @@index([customerSiteId,status])
+  @@map("customer_site_members")
+}

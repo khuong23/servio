@@ -1,0 +1,2451 @@
+openapi: 3.1.0
+info:
+  title: Servio · identity
+  version: 1.0.0
+  description: |
+    ### Phiên đăng nhập
+    Dùng `/auth/login` để đăng nhập và `/auth/me` để lấy thông tin người dùng. Gửi access token trong `Authorization: Bearer <token>`. Khi phiên cần gia hạn, dùng `/auth/refresh`. Kết thúc phiên qua `/auth/logout`.
+
+    ### Quản lý tài khoản
+    Mời nhân viên qua `/users/staff-invitations`. Chỉ cấp vai trò trong phạm vi được quản lý. Tài khoản Dispatcher cũ vẫn có thể xuất hiện trong dữ liệu. Khi người dùng quên mật khẩu, bắt đầu tại `/auth/forgot-password` và xác nhận OTP tại `/auth/reset-password`.
+servers:
+  - url: /api/identity
+security:
+  - bearer: []
+paths:
+  /site-managers:
+    get:
+      summary: List site manager accounts for the current Customer Admin
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "200":
+          description: Accounts sorted by full name
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SiteManagerAccount"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+    post:
+      summary: Invite an exclusive CUSTOMER_SITE_MANAGER by email with a provisioning key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - customerSiteId
+                - provisionKey
+                - email
+                - fullName
+              properties:
+                customerSiteId:
+                  type: string
+                  format: uuid
+                provisionKey:
+                  type: string
+                  format: uuid
+                expectedUserId:
+                  type: string
+                  format: uuid
+                  description: Current manager to replace. Requires revision.
+                revision:
+                  type: integer
+                  minimum: 1
+                  description: Current assignment version. Requires expectedUserId.
+                email:
+                  type: string
+                  maxLength: 255
+                  format: email
+                fullName:
+                  type: string
+                  maxLength: 150
+                  minLength: 1
+                  pattern: \S
+                phone:
+                  type: string
+                  maxLength: 30
+              additionalProperties: false
+      description: Retry with the same key, site and email to read the current assignment without replacing a manager.
+        The activation link is delivered by email. For replacement supply both expectedUserId and revision.
+        Organization checks both again before atomically replacing the manager. Access changes on assignment,
+        before activation.
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "201":
+          description: Invitation created or existing account returned for the same provision key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteManagerInvitation"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+        "409":
+          description: Email or provision key conflict, inactive site or mismatched manager or revision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "502":
+          $ref: "#/components/responses/SiteUpstreamError"
+        "503":
+          $ref: "#/components/responses/SiteUnavailable"
+  /site-managers/{id}/lock:
+    post:
+      summary: Lock a site manager in the current customer
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "201":
+          description: Suspended account with sessions revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteManagerAccount"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+  /auth/change-initial-password:
+    post:
+      summary: Replace a temporary password using details.challenge from INITIAL_PASSWORD_REQUIRED
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - challenge
+                - newPassword
+              properties:
+                challenge:
+                  type: string
+                  minLength: 43
+                  maxLength: 43
+                  writeOnly: true
+                newPassword:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+                  writeOnly: true
+                  pattern: ^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^a-zA-Z0-9])
+              additionalProperties: false
+      responses:
+        "204":
+          description: Password changed. Sign in again.
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          description: Challenge expired, already used or invalid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "422":
+          description: New password matches the temporary password
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /internal/admin-session:
+    get:
+      summary: Validate the current admin session
+      tags:
+        - Internal
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "200":
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/site-session:
+    get:
+      summary: Validate the current site session
+      tags:
+        - Internal
+      x-permissions:
+        - customer_site:read_self
+      responses:
+        "200":
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/member-session:
+    get:
+      summary: Validate the current member session
+      tags:
+        - Internal
+      x-permissions:
+        - site_member:self
+      responses:
+        "200":
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/member-email/{email}:
+    get:
+      summary: Find a member for a site grant
+      tags:
+        - Internal
+      parameters:
+        - name: email
+          in: path
+          required: true
+          schema:
+            type: string
+            format: email
+      x-permissions:
+        - site_member:manage
+      responses:
+        "200":
+          description: Active CUSTOMER_USER in this customer
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - id
+                  - fullName
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  fullName:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+  /internal/site-managers/{id}:
+    get:
+      summary: Check a manager before assignment
+      tags:
+        - Internal
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      x-permissions:
+        - site_manager:manage
+      responses:
+        "200":
+          description: Account owned by this customer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteManagerAccount"
+        "400":
+          $ref: "#/components/responses/InvalidSiteInput"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/SiteResourceNotFound"
+  /auth/change-password:
+    post:
+      tags:
+        - Auth
+      summary: Change own local password (HU-04 pending owner approval)
+      description: |-
+        Requires an active session and the current password. Revokes all refresh sessions
+        atomically; /auth/me rejects old sessions. Other services accept already issued
+        JWTs until expiry per. No userId or passwordHash input is accepted.
+        Budget per 15 minutes: 5/user and 30/IP. Uses IDENTITY_OTP_SECRET when
+        configured, or a key derived from IDENTITY_ACTIVATION_ENCRYPTION_KEY.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - currentPassword
+                - newPassword
+              properties:
+                currentPassword:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  writeOnly: true
+                newPassword:
+                  $ref: "#/components/schemas/RecoveryPassword"
+      responses:
+        "204":
+          description: Password changed; client must clear tokens and log in again
+        "400":
+          description: Validation failure, CURRENT_PASSWORD_INVALID, PASSWORD_UNCHANGED or PASSWORD_TOO_LONG
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: PASSWORD_RATE_LIMITED; retry after the 15 minute window
+        "503":
+          description: PASSWORD_RECOVERY_UNAVAILABLE
+  /auth/forgot-password:
+    post:
+      tags:
+        - Auth
+      summary: Request or resend email OTP
+      security: []
+      description: |-
+        Email identifies one Servio account across all tenants and the platform.
+        Accepted requests return a challengeId and the same message even when
+        the email has no eligible account. Resending invalidates earlier OTP
+        challenges. The six-digit OTP lasts at most 300 seconds and permits five
+        wrong attempts. Budget is 5/email and 20/IP per 15 minutes. Requires SMTP
+        and the activation encryption key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - email
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 255
+                tenantCode:
+                  type: string
+                  minLength: 1
+                  maxLength: 50
+                  deprecated: true
+                  description: Accepted for compatibility. Account lookup uses email only.
+                scope:
+                  type: string
+                  enum:
+                    - PLATFORM
+                  deprecated: true
+                  description: Accepted for compatibility. Account lookup uses email only.
+      responses:
+        "202":
+          description: Generic response; does not confirm mailbox receipt
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - challengeId
+                properties:
+                  message:
+                    type: string
+                  challengeId:
+                    type: string
+                    format: uuid
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          description: PASSWORD_RATE_LIMITED
+        "503":
+          description: PASSWORD_RECOVERY_UNAVAILABLE
+  /auth/reset-password:
+    post:
+      tags:
+        - Auth
+      summary: Consume email OTP and reset password (HU-04 pending owner approval)
+      security: []
+      description: |-
+        Consumes OTP and updates password/revokes sessions in one transaction.
+        Concurrent redemption succeeds at most once. Budget per 15 minutes: 10/challenge,
+        30/IP, plus five wrong guesses per persisted challenge. No automatic login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - challengeId
+                - otp
+                - newPassword
+              properties:
+                challengeId:
+                  type: string
+                  format: uuid
+                otp:
+                  type: string
+                  pattern: ^\d{6}$
+                  writeOnly: true
+                newPassword:
+                  $ref: "#/components/schemas/RecoveryPassword"
+      responses:
+        "204":
+          description: Password reset; client must log in again
+        "400":
+          description: Validation failure, INVALID_PASSWORD_RESET or PASSWORD_TOO_LONG
+        "429":
+          description: PASSWORD_RATE_LIMITED
+        "503":
+          description: PASSWORD_RECOVERY_UNAVAILABLE
+  /auth/reset-reissued-password:
+    post:
+      tags:
+        - Auth
+      summary: Verify a temporary password and set a tenant staff account's new password
+      security: []
+      description: The temporary password from the email is used once within 30 minutes. A successful reset consumes
+        the challenge and revokes the account's sessions atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - challengeId
+                - temporaryPassword
+                - newPassword
+              properties:
+                challengeId:
+                  type: string
+                  format: uuid
+                temporaryPassword:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{24}$
+                  writeOnly: true
+                newPassword:
+                  $ref: "#/components/schemas/RecoveryPassword"
+      responses:
+        "204":
+          description: The password was changed and the account can log in again
+        "400":
+          description: Invalid request, expired or consumed challenge, or incorrect temporary password
+        "429":
+          description: PASSWORD_RATE_LIMITED
+        "503":
+          description: PASSWORD_RECOVERY_UNAVAILABLE
+  /auth/login:
+    post:
+      tags:
+        - Auth
+      summary: Login
+      description: |-
+        Business clients send `scope: business` with email and password.
+        Older clients can still send a `tenantCode` to restrict the lookup.
+        Platform Admin login sends only email and password.
+        Responds with an access token (JWT), a refresh token (opaque) and
+        the caller's profile.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginInput"
+            examples:
+              tenant:
+                summary: Tenant staff login
+                value:
+                  scope: business
+                  email: alice@acme.vn
+                  password: Correct#Pass1
+              platform:
+                summary: Platform Admin login
+                value:
+                  email: admin@platform.local
+                  password: Platform#Pass1
+      responses:
+        "200":
+          description: Tokens and caller profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: |-
+            INITIAL_PASSWORD_REQUIRED includes details.challenge for /auth/change-initial-password.
+            SITE_PENDING means the site assignment has not synchronized. Other account restrictions may apply.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /auth/refresh:
+    post:
+      tags:
+        - Auth
+      summary: Refresh access token
+      description: |-
+        Rotates the refresh token (token rotation). Presenting the same
+        refresh token twice revokes all sessions of the user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshInput"
+      responses:
+        "200":
+          description: New token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /auth/logout:
+    post:
+      tags:
+        - Auth
+      summary: Logout
+      description: Revokes the supplied refresh token (access tokens expire naturally).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshInput"
+      responses:
+        "204":
+          description: Logged out (idempotent)
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+  /auth/me:
+    get:
+      tags:
+        - Auth
+      summary: Get caller profile
+      description: Returns the authenticated user's profile from the identity database.
+      responses:
+        "200":
+          description: Caller profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users:
+    get:
+      tags:
+        - Users
+      summary: List users of the caller's tenant
+      description: |-
+        Returns a paginated list of users in the caller's tenant.
+        TENANT_STAFF with `user:read` can see all users. CUSTOMER_ADMIN sees
+        only CUSTOMER_USER accounts actively linked to its own customer and unlinked CUSTOMER_USER
+        accounts that it invited. A link to another customer excludes the user.
+      x-permissions:
+        - user:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Q"
+        - name: status
+          in: query
+          description: Filter by user status
+          schema:
+            $ref: "#/components/schemas/UserStatus"
+        - name: role
+          in: query
+          description: Filter by role code (exact match)
+          schema:
+            type: string
+            example: TECHNICIAN
+        - name: userType
+          in: query
+          description: Filter by user type
+          schema:
+            $ref: "#/components/schemas/UserType"
+      responses:
+        "200":
+          description: Page of users
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/UserSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags:
+        - Users
+      summary: Invite a user
+      description: |-
+        Creates the user record with status `INVITED` and generates an
+        activation token (purpose `ACCOUNT_ACTIVATION`). Email is unique across
+        all accounts and compared case-insensitively.
+
+        In development and tests, `activationToken` is returned only when
+        `IDENTITY_EXPOSE_ACTIVATION_TOKEN=true`. Production rejects that setting.
+
+        **Role matrix**: TENANT_ADMIN may invite TENANT_STAFF
+        with SERVICE_MANAGER, INVENTORY_STAFF or TECHNICIAN,
+        or CUSTOMER accounts with CUSTOMER_ADMIN or CUSTOMER_USER.
+        It cannot grant TENANT_ADMIN. CUSTOMER_ADMIN may invite CUSTOMER_USER
+        only; the new account must then be linked to the same customer through
+        Organization's membership API before it can access customer data.
+      x-permissions:
+        - user:manage
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteUserInput"
+            examples:
+              technician:
+                summary: Invite a Technician
+                value:
+                  email: john.tech@acme.vn
+                  fullName: John Technician
+                  userType: TENANT_STAFF
+                  roles:
+                    - TECHNICIAN
+              customer_user:
+                summary: Invite a Customer User
+                value:
+                  email: buyer@client.com
+                  fullName: Client Buyer
+                  userType: CUSTOMER
+                  roles:
+                    - CUSTOMER_USER
+      responses:
+        "201":
+          description: User created (INVITED); activation token included for MVP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteUserResult"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /users/staff-invitations:
+    get:
+      tags:
+        - Users
+      summary: List employee invitations and activation status
+      description: Tenant Admin only. Includes invited employees of the caller's tenant, including accounts activated
+        through an invitation. Excludes Tenant Admin and customer accounts.
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/UserStatus"
+        - name: invitation
+          in: query
+          description: Only unactivated invitations. VALID has an unused unexpired link. EXPIRED has no valid link. FAILED
+            is the subset of VALID with a delivery error.
+          schema:
+            type: string
+            enum:
+              - VALID
+              - EXPIRED
+              - FAILED
+      responses:
+        "200":
+          description: Page of employees with the latest invitation status
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/AccountInvitationStatus"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /users/activate:
+    post:
+      tags:
+        - Users
+      summary: Activate account and set password
+      description: |-
+        Validates the one-time activation token, sets the password hash,
+        transitions the user from `INVITED` to `ACTIVE`, and marks the token
+        as used. The token expires after 24 hours.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateAccountInput"
+      responses:
+        "200":
+          description: Account activated; returns a login result so the user is immediately signed in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "422":
+          description: Token invalid, expired or already used
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                code: INVALID_ACTIVATION_TOKEN
+                message: Activation token has expired or was already used
+  /users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    get:
+      tags:
+        - Users
+      summary: Get a user
+      description: |-
+        Returns the full user profile. Users outside the caller's tenant
+        return 404 (ids cannot be probed). CUSTOMER_ADMIN may also read an
+        unlinked CUSTOMER_USER account it invited, or an actively linked CUSTOMER_USER
+        account of its own customer; a link to another customer
+        excludes the account.
+      x-permissions:
+        - user:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      responses:
+        "200":
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /users/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    patch:
+      tags:
+        - Users
+      summary: Assign or remove roles
+      description: |-
+        Replaces the user's role set. Caller must have `role:assign`.
+
+        **Constraints enforced by the service** (same as the DB trigger):
+        - Every role in the new set must have the same `userType` as the
+          target user (`ROLE_USER_TYPES` in the catalog).
+        - The caller may change only roles in `ASSIGNABLE_ROLES`,
+          including roles being removed from the target.
+        - TENANT_ADMIN cannot grant or remove TENANT_ADMIN through this API.
+        - CUSTOMER_ADMIN manages CUSTOMER_USER accounts actively linked to its own
+          customer or unlinked accounts it invited.
+        - A caller cannot change its own roles.
+        - Empty `roles` array removes all roles.
+      x-permissions:
+        - role:assign
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignRolesInput"
+            examples:
+              set_technician:
+                summary: Replace with TECHNICIAN only
+                value:
+                  roles:
+                    - TECHNICIAN
+              clear_all:
+                summary: Remove all roles
+                value:
+                  roles: []
+      responses:
+        "200":
+          description: Updated user profile with new roles
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      summary: Gán vai trò
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - role:assign
+      requestBody:
+        description: AssignRolesDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /users/{id}/password-reissue:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    post:
+      tags:
+        - Users
+      summary: Email a temporary password to an employee
+      description: |-
+        A Tenant Admin can request a reset for an active staff member in the same
+        tenant. The email contains a one-time temporary password and a reset link
+        valid for 30 minutes. Credentials change after the recipient completes
+        the reset. Tenant Admin accounts use the platform endpoint.
+      x-permissions:
+        - user:manage
+      x-user-types:
+        - TENANT_STAFF
+      responses:
+        "202":
+          description: Email delivery queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - queued
+                properties:
+                  queued:
+                    type: boolean
+                    enum:
+                      - true
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: The demo email address has no mailbox
+        "429":
+          description: PASSWORD_RATE_LIMITED
+        "503":
+          description: PASSWORD_REISSUE_UNAVAILABLE
+  /users/{id}/status:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    post:
+      tags:
+        - Users
+      summary: Lock or unlock a user account
+      description: |-
+        Transitions the account status. Caller must have `user:manage`.
+
+        Allowed transitions:
+        - `ACTIVE` → `SUSPENDED` (lock)
+        - `SUSPENDED` → `ACTIVE` (unlock)
+
+        Suspending an account immediately revokes all active sessions.
+        `INVITED` and `DISABLED` accounts cannot be changed by this endpoint.
+        CUSTOMER_ADMIN can change only CUSTOMER_USER accounts of its own
+        customer or unlinked accounts it invited. No caller can change its own
+        status. Only Platform Admin may change a Tenant Admin's status, using
+        the platform endpoint below; the last active Tenant Admin is protected.
+      x-permissions:
+        - user:manage
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStatusInput"
+            examples:
+              lock:
+                value:
+                  status: SUSPENDED
+              unlock:
+                value:
+                  status: ACTIVE
+      responses:
+        "200":
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "400":
+          description: Invalid input or status transition
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+              example:
+                code: INVALID_STATUS_TRANSITION
+                message: Cannot transition from INVITED to ACTIVE via this endpoint
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    patch:
+      summary: Cập nhật trạng thái tài khoản
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - user:manage
+      requestBody:
+        description: UpdateStatusDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /users/customer-representative:
+    post:
+      summary: Invite or reuse a Customer Admin in the caller's tenant
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+        - role:assign
+      description: An existing Customer Admin in the same tenant is returned without rotating its invitation. An email
+        assigned to another account cannot be used for the invitation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteTenantAdminInput"
+      responses:
+        "201":
+          description: Customer Admin and any newly issued development token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteUserResult"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /users/customer-representative/{id}/resend:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Rotate the invitation for an invited Customer Admin
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+        - role:assign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteTenantAdminInput"
+      responses:
+        "201":
+          description: Customer Admin and any newly issued development token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteUserResult"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /platform/provisioning/awaiting-activation:
+    get:
+      summary: List active enterprises without an active Tenant Admin in the Identity directory
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Page of enterprises awaiting an active administrator
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            tenantId:
+                              type: string
+                              format: uuid
+                            code:
+                              type: string
+  /platform/provisioning/invitations:
+    get:
+      summary: List invited Tenant Admins and their delivery status
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Page of Tenant Admins
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/AccountInvitationStatus"
+  /platform/tenants/{tenantId}/admins/{id}/password-recovery:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Queue OTP recovery instructions to an active Tenant Admin's account email
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      responses:
+        "202":
+          description: Recovery email queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued:
+                    type: boolean
+                    const: true
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /platform/tenants/{tenantId}/admins/{id}/password-reissue:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: "#/components/parameters/UserId"
+    post:
+      summary: Email a temporary password to an active Tenant Admin
+      description: Queues a new 30-minute challenge for the account's own email address. The current password stays
+        valid until the challenge is redeemed. A subsequent reissue replaces the prior challenge.
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      responses:
+        "202":
+          description: Temporary password email queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queued:
+                    type: boolean
+                    const: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: EMAIL_NOT_DELIVERABLE for demo mailboxes
+        "429":
+          description: PASSWORD_RATE_LIMITED
+        "503":
+          description: PASSWORD_REISSUE_UNAVAILABLE
+  /platform/tenants/{tenantId}/admins:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List Tenant Admins and invitation delivery status for a tenant
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Page of Tenant Admins
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/AccountInvitationStatus"
+    post:
+      tags:
+        - Users
+      summary: Invite a Tenant Admin for an active tenant
+      description: |-
+        Platform Admin provisions a Tenant Admin for a tenant present in the
+        Identity tenant directory. The invitation returns a one-time activation
+        token when exposure is enabled. The account starts as
+        INVITED. Reinviting an INVITED Tenant Admin in the same tenant returns
+        the same account and invalidates its previous activation token. An email
+        assigned to another account cannot be used for the invitation.
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteTenantAdminInput"
+      responses:
+        "201":
+          description: Invited Tenant Admin and activation token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteUserResult"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /platform/tenants/{tenantId}/admins/{id}/invitation:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: "#/components/parameters/UserId"
+    delete:
+      tags:
+        - Users
+      summary: Cancel a pending Tenant Admin invitation
+      description: Removes the invited account, activation links and queued mail jobs. A new invitation can reuse the
+        email address.
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      responses:
+        "204":
+          description: Invitation cancelled
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /platform/tenants/{tenantId}/admins/{id}/resend:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: "#/components/parameters/UserId"
+    post:
+      tags:
+        - Users
+      summary: Resend an existing pending Tenant Admin invitation
+      description: Rotates the activation link of the specified account. The account ID and email must match an
+        invitation still pending in this tenant.
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteTenantAdminInput"
+      responses:
+        "201":
+          description: Renewed Tenant Admin invitation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteUserResult"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /platform/tenants/{tenantId}/admins/{id}/status:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: "#/components/parameters/UserId"
+    post:
+      tags:
+        - Users
+      summary: Suspend or reactivate a Tenant Admin
+      description: |-
+        Only Platform Admin may change a Tenant Admin's status. Suspending the
+        last ACTIVE Tenant Admin of a tenant returns 409. Suspending an account
+        revokes its active Identity sessions.
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStatusInput"
+      responses:
+        "200":
+          description: Updated Tenant Admin profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /platform/tenants/{tenantId}/admins/{id}/roles:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: "#/components/parameters/UserId"
+    patch:
+      tags:
+        - Users
+      summary: Retain or remove the role of an existing Tenant Admin
+      description: |-
+        Only Platform Admin may change an existing Tenant Admin. A user without
+        that role returns 404, including after removal. The role set may
+        be empty or contain TENANT_ADMIN. Removing the last ACTIVE Tenant Admin
+        returns 409. Changing this role revokes the user's Identity sessions.
+      x-permissions:
+        - tenant:manage
+      x-user-types:
+        - PLATFORM_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignRolesInput"
+      responses:
+        "200":
+          description: Updated Tenant Admin profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "400":
+          $ref: "#/components/responses/ValidationFailed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /roles:
+    get:
+      tags:
+        - Roles
+      summary: List all roles in the fixed catalog
+      x-permissions:
+        - role:read
+      responses:
+        "200":
+          description: Role catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Role"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /health:
+    get:
+      tags:
+        - Auth
+      summary: Service health
+      description: Returns `200 {status:"ok", database:"up"}` or `503` when the DB is down.
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Degraded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /internal/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    get:
+      tags:
+        - Internal
+      summary: Look up a user by id (service-to-service)
+      description: |-
+        Returns the user's identity snapshot for the calling service.
+        The caller's token must carry a `tenant_id`; if the user does not
+        belong to that tenant the endpoint returns 404 (ids cannot be probed).
+        TENANT_STAFF may look up users of its tenant. CUSTOMER_ADMIN may look
+        up only CUSTOMER_USER accounts actively linked to its customer or unlinked
+        accounts it invited, so Organization can verify a membership request.
+        A user linked to another customer returns 404.
+
+        PLATFORM_STAFF tokens (null tenant_id) are rejected with 403
+        `TENANT_SCOPE_REQUIRED`.
+      x-internal: true
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      responses:
+        "200":
+          description: User identity snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /internal/users/{id}/staff-invitation:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    delete:
+      tags:
+        - Internal
+      summary: Revoke an employee invitation before activation
+      description: Organization calls this operation with the Tenant Admin bearer token. Revocation deletes the
+        pending account and invalidates its activation links. A replay after deletion succeeds.
+      x-internal: true
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+      responses:
+        "204":
+          description: Invitation revoked or account absent from the caller's tenant
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /internal/users:
+    get:
+      tags:
+        - Internal
+      summary: List users by role / status (service-to-service)
+      description: |-
+        Returns users within the caller's tenant, optionally filtered by role
+        code and/or status. Used by, for example, Work Order Service to
+        resolve assignable technicians.
+        The caller must have userType `TENANT_STAFF`.
+
+        Pagination matches the standard `page` / `pageSize` convention.
+        Maximum `pageSize` is 200 (internal callers are allowed a larger page).
+      x-internal: true
+      x-user-types:
+        - TENANT_STAFF
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: role
+          in: query
+          description: Filter by role code (exact, from catalog)
+          schema:
+            type: string
+            example: TECHNICIAN
+        - name: status
+          in: query
+          description: Filter by user status
+          schema:
+            $ref: "#/components/schemas/UserStatus"
+      responses:
+        "200":
+          description: Page of user snapshots
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageMeta"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/InternalUserListItem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /internal/display-names/users:
+    get:
+      tags:
+        - Identity
+      summary: Minimal user names for TENANT_STAFF, matching the existing internal user list scope
+      parameters:
+        - $ref: "#/components/parameters/Ids"
+      responses:
+        "200":
+          $ref: "#/components/responses/Names"
+        "400":
+          description: Missing IDs, invalid UUID or more than 100 entries
+        "401":
+          description: Missing or invalid JWT
+        "403":
+          description: Non-staff caller or missing tenant
+  /users/staff-invitations/{id}/complete:
+    post:
+      summary: Hoàn tất lời mời sau khi phân công chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+  /users/staff-invitations/{id}/resend:
+    post:
+      summary: Gửi lại lời mời
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+  /auth/me/phone:
+    patch:
+      summary: Cập nhật số điện thoại
+      responses:
+        2XX:
+          description: Thành công
+      requestBody:
+        description: OwnPhoneDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /auth/logout-all:
+    post:
+      summary: Đăng xuất mọi phiên
+      responses:
+        2XX:
+          description: Thành công
+  /platform/provisioning/summary:
+    get:
+      summary: Tổng hợp tài khoản quản trị
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+  /platform/provisioning/email-check:
+    post:
+      summary: Kiểm tra email quản trị viên
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+      requestBody:
+        description: CheckAdminEmailDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /platform/provisioning/admins:
+    get:
+      summary: Danh sách quản trị viên doanh nghiệp
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:manage
+  /platform/audit-logs:
+    get:
+      summary: Nhật ký quản trị nền tảng
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /platform/usage-counts:
+    get:
+      summary: Số tài khoản theo doanh nghiệp
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - PLATFORM_STAFF
+      x-permissions:
+        - tenant:read
+  /subscription/usage-counts:
+    get:
+      summary: Số tài khoản tính vào hạn mức
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - user:manage
+  /roles/tenant-events:
+    get:
+      summary: Nhật ký thay đổi vai trò
+      responses:
+        2XX:
+          description: Thành công
+      x-permissions:
+        - branch:manage
+  /internal/site-personnel/invite:
+    post:
+      summary: Mời thành viên cơ sở
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - site_member:manage
+      requestBody:
+        description: Invitation
+        content:
+          application/json:
+            schema:
+              type: object
+  /internal/site-personnel/directory:
+    post:
+      summary: Tra cứu nhân sự cơ sở
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - CUSTOMER
+      x-permissions:
+        - site_member:manage
+      requestBody:
+        description: Directory
+        content:
+          application/json:
+            schema:
+              type: object
+  /users/invite:
+    post:
+      summary: Mời người dùng
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - user:manage
+      requestBody:
+        description: InviteUserDto
+        content:
+          application/json:
+            schema:
+              type: object
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    SiteManagerAccount:
+      type: object
+      required:
+        - id
+        - email
+        - fullName
+        - phone
+        - status
+        - provisionSiteId
+        - mustChangePassword
+        - customerLink
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        phone:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        provisionSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        mustChangePassword:
+          type: boolean
+        customerLink:
+          oneOf:
+            - type: object
+              required:
+                - customerSiteId
+                - status
+                - revision
+              properties:
+                customerSiteId:
+                  type:
+                    - string
+                    - "null"
+                  format: uuid
+                status:
+                  type: string
+                  enum:
+                    - ACTIVE
+                    - INACTIVE
+                revision:
+                  type: integer
+                  minimum: 0
+            - type: "null"
+    SiteManagerInvitation:
+      allOf:
+        - $ref: "#/components/schemas/SiteManagerAccount"
+        - type: object
+          required:
+            - assignment
+          properties:
+            assignment:
+              type: string
+              enum:
+                - SYNCING
+                - PENDING
+              description: SYNCING means assigned in Organization. PENDING requires checking the current assignment. Neither
+                value proves activation.
+    ApiError:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code.
+        message:
+          type: string
+        details:
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - type: array
+              items:
+                type: string
+    UserProfile:
+      type: object
+      required:
+        - id
+        - userType
+        - email
+        - fullName
+        - status
+        - roles
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: NULL for PLATFORM_STAFF.
+        userType:
+          $ref: "#/components/schemas/UserType"
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        phone:
+          type:
+            - string
+            - "null"
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+        customerSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Returned for a site manager. Member grants are read from Organization.
+        customerId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Set only for CUSTOMER accounts with an active membership.
+        lastLoginAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+    RecoveryPassword:
+      type: string
+      writeOnly: true
+      minLength: 8
+      maxLength: 128
+      description: Uppercase, lowercase, digit and special character; maximum 72 UTF-8 bytes (bcrypt); must differ
+        from current password.
+    LoginInput:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - password
+      properties:
+        tenantCode:
+          type: string
+          minLength: 1
+          maxLength: 50
+          description: Legacy business selector. Restricts the lookup when supplied.
+          example: ACME-VN
+        scope:
+          type: string
+          enum:
+            - business
+          description: Selects TENANT_STAFF and CUSTOMER accounts by email when no tenant code is supplied.
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          writeOnly: true
+    LoginResult:
+      allOf:
+        - $ref: "#/components/schemas/TokenPair"
+        - type: object
+          required:
+            - user
+          properties:
+            user:
+              $ref: "#/components/schemas/UserProfile"
+    RefreshInput:
+      type: object
+      additionalProperties: false
+      required:
+        - refreshToken
+      properties:
+        refreshToken:
+          type: string
+          description: Opaque refresh token returned by login or refresh.
+    TokenPair:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - tokenType
+        - expiresIn
+      properties:
+        accessToken:
+          type: string
+          description: Signed JWT (HS256). Carries sub, tenant_id, roles, customer_id.
+        refreshToken:
+          type: string
+          description: Opaque token used to rotate the access token.
+        tokenType:
+          type: string
+          enum:
+            - Bearer
+        expiresIn:
+          type: integer
+          description: Access token TTL in seconds (default 900).
+          example: 900
+    UserStatus:
+      type: string
+      enum:
+        - INVITED
+        - ACTIVE
+        - SUSPENDED
+        - DISABLED
+    UserType:
+      type: string
+      enum:
+        - PLATFORM_STAFF
+        - TENANT_STAFF
+        - CUSTOMER
+    PageMeta:
+      type: object
+      required:
+        - page
+        - pageSize
+        - total
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+        total:
+          type: integer
+          minimum: 0
+    UserSummary:
+      type: object
+      required:
+        - id
+        - userType
+        - email
+        - fullName
+        - status
+        - roles
+      properties:
+        id:
+          type: string
+          format: uuid
+        userType:
+          $ref: "#/components/schemas/UserType"
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+        createdAt:
+          type: string
+          format: date-time
+    InviteUserInput:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - fullName
+        - userType
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        phone:
+          type: string
+          maxLength: 30
+        userType:
+          $ref: "#/components/schemas/UserType"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+          description: |-
+            Initial role set. Must be compatible with `userType`.
+            Leave empty to invite without a role (assign later).
+          default: []
+    InviteUserResult:
+      type: object
+      required:
+        - user
+      properties:
+        user:
+          $ref: "#/components/schemas/UserProfile"
+        activationToken:
+          type: string
+          description: |-
+            One-time activation token, present only when
+            IDENTITY_EXPOSE_ACTIVATION_TOKEN=true outside production.
+            Expires in 24 hours.
+          example: a1b2c3d4e5f6...
+    AccountInvitationStatus:
+      allOf:
+        - $ref: "#/components/schemas/UserProfile"
+        - type: object
+          properties:
+            activatedAt:
+              type:
+                - string
+                - "null"
+              format: date-time
+            invitation:
+              type:
+                - object
+                - "null"
+              properties:
+                expiresAt:
+                  type: string
+                  format: date-time
+                usedAt:
+                  type:
+                    - string
+                    - "null"
+                  format: date-time
+                activationDelivery:
+                  type:
+                    - object
+                    - "null"
+                  properties:
+                    status:
+                      type: string
+                    sentAt:
+                      type:
+                        - string
+                        - "null"
+                      format: date-time
+                    lastError:
+                      type:
+                        - string
+                        - "null"
+    ActivateAccountInput:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - password
+      properties:
+        token:
+          type: string
+          description: The activation token returned by `POST /users`.
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          writeOnly: true
+          description: |-
+            Must contain at least one uppercase letter, one lowercase letter,
+            one digit and one special character.
+    AssignRolesInput:
+      type: object
+      additionalProperties: false
+      required:
+        - roles
+      properties:
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+          description: |-
+            Complete replacement of the user's role set. Pass `[]` to remove
+            all roles.
+    UpdateStatusInput:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ACTIVE
+            - SUSPENDED
+          description: Target status. Only ACTIVE↔SUSPENDED transitions are allowed.
+    InviteTenantAdminInput:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - fullName
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        phone:
+          type: string
+          maxLength: 30
+    Role:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - userType
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          $ref: "#/components/schemas/RoleCode"
+        name:
+          type: string
+        description:
+          type:
+            - string
+            - "null"
+        userType:
+          $ref: "#/components/schemas/UserType"
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - database
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        database:
+          type: string
+          enum:
+            - up
+            - down
+    UserSnapshot:
+      type: object
+      required:
+        - id
+        - tenantId
+        - userType
+        - status
+        - roles
+        - email
+        - fullName
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        userType:
+          $ref: "#/components/schemas/UserType"
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+    InternalUserListItem:
+      type: object
+      required:
+        - id
+        - email
+        - fullName
+        - roles
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleCode"
+    RoleCode:
+      type: string
+      enum:
+        - PLATFORM_ADMIN
+        - TENANT_ADMIN
+        - SERVICE_MANAGER
+        - DISPATCHER
+        - INVENTORY_STAFF
+        - TECHNICIAN
+        - CUSTOMER_ADMIN
+        - CUSTOMER_USER
+        - CUSTOMER_SITE_MANAGER
+    ValidationError:
+      allOf:
+        - $ref: "#/components/schemas/ApiError"
+        - type: object
+          properties:
+            details:
+              type: array
+              items:
+                type: string
+    DisplayName:
+      type: object
+      required:
+        - id
+        - tenantId
+        - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        code:
+          type: string
+          description: Organization code only
+  responses:
+    Unauthorized:
+      description: Missing or invalid access token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          examples:
+            missing:
+              value:
+                code: INVALID_ACCESS_TOKEN
+                message: Missing bearer token
+            expired:
+              value:
+                code: INVALID_ACCESS_TOKEN
+                message: Access token is invalid or expired
+    Forbidden:
+      description: Insufficient permissions or wrong user type
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          examples:
+            no_permission:
+              value:
+                code: FORBIDDEN
+                message: Missing permission
+            wrong_type:
+              value:
+                code: FORBIDDEN
+                message: This account type cannot use this operation
+    SiteResourceNotFound:
+      description: Resource not found in the current scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    InvalidSiteInput:
+      description: Invalid input or UUID (VALIDATION_FAILED or BAD_REQUEST)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    SiteUpstreamError:
+      description: UPSTREAM_ERROR from a dependent service
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    SiteUnavailable:
+      description: Required service unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    ValidationFailed:
+      description: Request body failed validation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ValidationError"
+          example:
+            code: VALIDATION_FAILED
+            message: Request validation failed
+            details:
+              fields:
+                - field: email
+                  message: must be a valid email
+    Conflict:
+      description: Duplicate resource (e.g. email already exists in this tenant)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            code: CONFLICT
+            message: Email already exists in this tenant
+    NotFound:
+      description: Resource not found or belongs to another tenant
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+          example:
+            code: NOT_FOUND
+            message: Resource not found
+    Names:
+      description: Only matching authorized references; missing IDs are omitted and ordering is unspecified
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/DisplayName"
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Q:
+      name: q
+      in: query
+      description: Free-text search (email or full name substring)
+      schema:
+        type: string
+        maxLength: 100
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Ids:
+      name: ids
+      in: query
+      required: true
+      style: form
+      explode: false
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          type: string
+          format: uuid

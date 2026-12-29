@@ -1,0 +1,3842 @@
+openapi: 3.1.0
+info:
+  title: Servio · inventory
+  version: 1.0.0
+  description: |
+    ### Nhập kho
+    Tra cứu `/warehouses` và `/parts` trong phạm vi được cấp. Kiểm tra dữ liệu qua `/warehouses/{warehouseId}/receipts/preview` trước khi xác nhận phiếu tại `/warehouses/{warehouseId}/receipts`.
+
+    ### Cấp và hoàn phụ tùng
+    Đối chiếu kho, lệnh công việc và phiên bản phương án được phép trước khi cấp. Ghi nhận phụ tùng trả lại và kiểm tra số dư qua `/stocks` theo vị trí lưu kho.
+servers:
+  - url: /api/inventory
+security:
+  - bearer: []
+paths:
+  /restocks/pending:
+    get:
+      summary: Tenant Admin queue of submitted restocks in this tenant
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: List of request codes with warehouse id and name
+  /warehouses/{warehouseId}/restocks/open:
+    parameters:
+      - name: warehouseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Open request codes, status and quantities for warehouse alerts
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: Open requests with hasReceipt and line partId, approved and difference. WAITING with hasReceipt
+            true is pending manual completion.
+  /warehouses/{warehouseId}/restocks/options:
+    parameters:
+      - name: warehouseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Suggest tenant group names and warehouse shelf, level and bin by SKU
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: Groups and positions for assigned warehouse staff
+  /warehouses/{warehouseId}/restocks:
+    parameters:
+      - name: warehouseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List restock requests in one accessible warehouse
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: Requests including status, version, lines, approved and received quantities, differences, linked
+            receipts and history
+    post:
+      summary: Assigned inventory staff create or edit a draft or returned request
+      x-permissions:
+        - inventory:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reason
+                - lines
+              dependentRequired:
+                id:
+                  - version
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                version:
+                  type: integer
+                  minimum: 1
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+                neededOn:
+                  type: string
+                  format: date
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required:
+                      - quantity
+                    oneOf:
+                      - required:
+                          - partId
+                      - required:
+                          - part
+                    properties:
+                      partId:
+                        type: string
+                        format: uuid
+                      part:
+                        type: object
+                        required:
+                          - name
+                          - unit
+                        description: New part details without SKU or prices. Only approved parts enter the catalogue.
+                      quantity:
+                        type: string
+                        description: Positive decimal with up to two fractional digits
+      responses:
+        "201":
+          description: Saved request header with id and version
+        "409":
+          description: Stale version or state
+  /warehouses/{warehouseId}/restocks/{id}/action:
+    parameters:
+      - name: warehouseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Change restock state with optimistic version check
+      description: Tenant Admin approves, returns or rejects. Assigned warehouse staff submit, withdraw, cancel or
+        complete. Approval requires one decision per line. A reduced quantity needs a line note. Completion
+        requires a linked receipt and a note if any discrepancy remains.
+      x-permissions:
+        - inventory:read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - action
+                - version
+              properties:
+                action:
+                  type: string
+                  enum:
+                    - submit
+                    - withdraw
+                    - cancel
+                    - approve
+                    - return
+                    - reject
+                    - complete
+                version:
+                  type: integer
+                  minimum: 1
+                note:
+                  type: string
+                  maxLength: 1000
+                decisions:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required:
+                      - id
+                      - quantity
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      quantity:
+                        type: string
+                        description: Approved amount from zero to requested
+                      note:
+                        type: string
+                        maxLength: 500
+      responses:
+        "201":
+          description: Updated request header
+        "403":
+          description: Role or warehouse denied
+        "409":
+          description: Reload after concurrent changes or receipts
+        "422":
+          description: Invalid approval or missing explanation
+  /parts:
+    get:
+      summary: List parts in tenant, with optional q, status, ids and compatible model filters
+      x-permissions:
+        - inventory:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/Status"
+        - name: ids
+          in: query
+          description: Comma-separated Part ids (1–50). Unknown or other-tenant ids are simply absent. Service Request
+            prices estimate PART lines with it; pass pageSize ≥ the number of ids.
+          schema:
+            type: string
+          example: 0b8f9c39-6f2e-4a51-9a52-6b8c3c1c2d10,7d1c2b40-0c5e-4f0a-9b8e-2a1d3c4b5e6f
+        - name: sort
+          in: query
+          description: Sort by Vietnamese part name before pagination. Defaults to newest first.
+          schema:
+            type: string
+            enum:
+              - name
+        - name: compatibleModelId
+          in: query
+          description: Only parts whose compatibleModels contain this equipment model id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Parts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Create Part (unique tenant SKU)
+      x-permissions:
+        - inventory:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PartInput"
+      responses:
+        "201":
+          description: Part
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Part"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /parts/{partId}:
+    parameters:
+      - name: partId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Part detail (another tenant returns 404)
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: Part
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Part"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update Part metadata/status; never delete transactions
+      x-permissions:
+        - inventory:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PartPatch"
+      responses:
+        "200":
+          description: Part
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Part"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /warehouses:
+    get:
+      summary: List warehouses in tenant
+      x-permissions:
+        - inventory:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: branchId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/Status"
+      responses:
+        "200":
+          description: Warehouses
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WarehousePage"
+    post:
+      summary: Create warehouse after validating an active Branch via Organization
+      description: Only one warehouse per tenant and branch, including inactive warehouses. Duplicate branch or
+        warehouse code returns 409.
+      x-permissions:
+        - inventory:read
+      x-required-role: TENANT_ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WarehouseInput"
+      responses:
+        "201":
+          description: Warehouse
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Warehouse"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidReference"
+        "502":
+          $ref: "#/components/responses/Upstream"
+        "503":
+          $ref: "#/components/responses/Upstream"
+  /warehouses/{warehouseId}:
+    parameters:
+      - name: warehouseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Warehouse detail
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: Warehouse
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Warehouse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update warehouse metadata/status; branch is immutable after creation
+      x-permissions:
+        - inventory:read
+      x-required-role: TENANT_ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WarehousePatch"
+      responses:
+        "200":
+          description: Warehouse
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Warehouse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /warehouses/{warehouseId}/stock-groups:
+    get:
+      summary: List distinct groups of parts stocked at the selected warehouse
+      x-permissions:
+        - inventory:read
+      parameters:
+        - name: warehouseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Group names from stock records in this warehouse
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /stocks:
+    get:
+      summary: Stock list; quantity is changed only through transactions
+      x-permissions:
+        - inventory:read
+      parameters:
+        - name: manufacturerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Manufacturer of a compatible equipment model
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Equipment category of the same compatible model
+        - name: compatibleModelId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Exact compatible model matching all supplied filters
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: warehouseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: partId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: lowStock
+          in: query
+          schema:
+            type: boolean
+        - name: quarantined
+          in: query
+          schema:
+            type: boolean
+          description: Filter by whether the stock has any quarantined quantity
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+          description: Case-insensitive SKU or part name
+      responses:
+        "200":
+          description: Stocks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockPage"
+  /warehouses/{warehouseId}/receipts/preview:
+    post:
+      summary: Check a warehouse receipt before submitting it
+      description: Returns one result per input line in order. The check reads warehouse and catalog data without
+        writing stock or catalog records. Submit the receipt separately to record it.
+      x-permissions:
+        - inventory:manage
+      parameters:
+        - name: warehouseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        $ref: "#/paths/~1warehouses~1{warehouseId}~1receipts/post/requestBody"
+      responses:
+        "200":
+          description: Receipt line checks
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - rows
+                properties:
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                          enum:
+                            - NEW
+                            - EXISTING
+                            - INVALID
+                        changedFields:
+                          type: array
+                          items:
+                            type: string
+                        name:
+                          type: string
+                        unit:
+                          type: string
+                        message:
+                          type: string
+        "400":
+          description: Invalid request or missing receipt information
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Inactive warehouse or invalid receipt data
+  /warehouses/{warehouseId}/receipts:
+    post:
+      summary: Receive one or more SKUs into a warehouse
+      description: >-
+        Receives 1–100 lines atomically with a stock ledger entry for each line.
+
+        The warehouse must be active and accessible to the caller. An unknown SKU
+
+        requires name and unit and is created in the tenant catalog as part of the
+
+        receipt. Supplied information, model links and VND prices update the same tenant SKU
+
+        for future operations. Missing fields preserve current values. Changes are audited
+
+        with actor and before/after values. Historical movement, request, usage and estimate
+
+        snapshots are not rewritten. Unit, fractional and tracking settings must match the catalog. Supply a
+        document reference or a note.
+
+        Repeating the same payload and Idempotency-Key returns the original result.
+      x-permissions:
+        - inventory:manage
+      parameters:
+        - name: warehouseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - receivedOn
+                - lines
+              anyOf:
+                - required:
+                    - documentReference
+                - required:
+                    - note
+              properties:
+                restockId:
+                  type: string
+                  format: uuid
+                  description: Optional WAITING request in this warehouse. Every SKU must have positive approval. One committed
+                    receipt per request. Subsequent previews and new submissions return 409
+                    RESTOCK_ALREADY_RECEIVED. Identical same-key retries return the original result.
+                receivedOn:
+                  type: string
+                  format: date
+                  description: Actual receipt date in Vietnam, shared by all lines; not createdAt
+                documentReference:
+                  type: string
+                  minLength: 1
+                  maxLength: 150
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - quantity
+                      - shelf
+                      - level
+                      - bin
+                    description: A shelf, level and bin may hold only one SKU within a warehouse. Existing stock of the same SKU can
+                      be replenished.
+                    properties:
+                      sku:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      quantity:
+                        $ref: "#/components/schemas/Quantity"
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                      unit:
+                        type: string
+                        minLength: 1
+                        maxLength: 30
+                      allowFractional:
+                        type: boolean
+                      description:
+                        type: string
+                        maxLength: 4000
+                      shelf:
+                        type: string
+                        maxLength: 50
+                      level:
+                        type: string
+                        maxLength: 50
+                      bin:
+                        type: string
+                        minLength: 1
+                        maxLength: 50
+                      groupName:
+                        type: string
+                        maxLength: 100
+                      manufacturer:
+                        type: string
+                        maxLength: 150
+                      manufacturerCode:
+                        type: string
+                        maxLength: 100
+                      specifications:
+                        type: string
+                        maxLength: 4000
+                      compatibleModels:
+                        type: array
+                        items:
+                          type: string
+                          format: uuid
+                      standardPrice:
+                        type: string
+                        pattern: ^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$
+                      costPrice:
+                        type: string
+                        pattern: ^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$
+                      compatibleModelCodes:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: string
+                          maxLength: 151
+                        description: Tenant equipment model codes instead of compatibleModels IDs. Use manufacturerCode:modelCode for
+                          shared codes. Unknown or ambiguous codes invalidate the row. A non-empty list replaces
+                          current links.
+                      trackingMode:
+                        type: string
+                        enum:
+                          - NONE
+                          - LOT
+                          - SERIAL
+                      trackExpiry:
+                        type: boolean
+                      lotNumber:
+                        type: string
+                        maxLength: 100
+                      serialNumber:
+                        type: string
+                        maxLength: 100
+                      expiresOn:
+                        type: string
+                        format: date
+      responses:
+        "201":
+          description: Committed receipt and its ledger entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - count
+                  - movements
+                properties:
+                  count:
+                    type: integer
+                  updatedPartIds:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+                  movements:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transaction"
+        "400":
+          description: Invalid key, request, quantity or missing document reference and note
+        "403":
+          description: Missing permission or warehouse outside the caller's branch
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidReference"
+  /warehouses/{warehouseId}/stocks/{partId}:
+    parameters:
+      - name: warehouseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: partId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Configure minimum quantity (new Stock starts at 0); cannot set quantity
+      description: |-
+        Crossing below the configured minimum also emits an
+        alert if no alert is latched. Stock and LowStockDetected outbox update
+        atomically. Replenishing to quantity >= minQuantity clears the latch.
+      x-permissions:
+        - inventory:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - minQuantity
+              properties:
+                minQuantity:
+                  $ref: "#/components/schemas/Quantity"
+      responses:
+        "200":
+          description: Stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stock"
+        "422":
+          $ref: "#/components/responses/InvalidReference"
+  /stock-transactions:
+    get:
+      summary: Immutable stock ledger, stable createdAt/id descending order
+      x-permissions:
+        - inventory:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: warehouseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: partId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: workOrderId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: relatedTransactionId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/TransactionType"
+      responses:
+        "200":
+          description: Ledger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionPage"
+  /stock-transactions/receive:
+    post:
+      summary: Receive positive quantity into an active part/warehouse
+      x-permissions:
+        - inventory:manage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockMutation"
+      responses:
+        "201":
+          description: Ledger entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidReference"
+  /stock-transactions/adjust:
+    post:
+      summary: Adjust with positive quantity and explicit IN/OUT direction and reason
+      description: Stock row is locked; ADJUST_OUT cannot leave quantity negative.
+      x-permissions:
+        - inventory:manage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/StockMutationFields"
+                - type: object
+                  required:
+                    - direction
+                    - note
+                    - reasonCode
+                  properties:
+                    direction:
+                      type: string
+                      enum:
+                        - ADJUST_IN
+                        - ADJUST_OUT
+                    reasonCode:
+                      type: string
+                      enum:
+                        - COUNT_VARIANCE
+                        - DAMAGE
+                        - LOSS
+                        - CORRECTION
+                        - OTHER
+                    relatedTransactionId:
+                      type: string
+                      format: uuid
+                      description: Required only for CORRECTION; opposite-direction source receipt/adjustment, bounded by original
+                        quantity
+              unevaluatedProperties: false
+      responses:
+        "201":
+          description: Ledger entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /work-orders/{workOrderId}/parts:
+    parameters:
+      - name: workOrderId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Parts issued for scoped Work Order, including returns
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          description: Part usages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkOrderPart"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Issue stock under a durable Work Order reservation (F09)
+      description: |-
+        Prepare a durable operation; acquire WO reservation with the forwarded
+        caller token. WO must reject COMPLETED/CANCELLED and block terminal
+        transitions while HELD. Missing reservation API returns 503 without stock
+        writes; retry the SAME key or use inventory-operations recovery routes.
+        Lock Stock; decrement quantity, create exactly one ISSUE ledger entry,
+        create one WorkOrderPart pointing at that entry, and write any low-stock
+        event in one transaction. quantityUsed means issued, not net consumed.
+        After commit, settle the hold by verified Inventory proof. A settlement
+        outage preserves successful stock writes and returns the original result
+        with X-Inventory-Reservation-State=PENDING_FINALIZE. Retry the same key
+        with a current authorized token. Keys and response snapshots never expire.
+      x-permissions:
+        - inventory:issue
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/StockMutationFields"
+                - type: object
+                  properties:
+                    unitCost:
+                      $ref: "#/components/schemas/Money"
+                      description: Optional internal reference cost; never a customer price. Supply with currency or omit both.
+                    unitCostCurrency:
+                      type: string
+                      pattern: ^[A-Z]{3}$
+              unevaluatedProperties: false
+      responses:
+        "201":
+          description: Issued Part
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderPart"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/InvalidReference"
+        "502":
+          $ref: "#/components/responses/Upstream"
+        "503":
+          $ref: "#/components/responses/Upstream"
+  /work-order-parts/{workOrderPartId}/return:
+    parameters:
+      - name: workOrderPartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Return unused issued parts to their original warehouse
+      description: |-
+        Lock usage and stock; RETURN ledger referenceType=WORK_ORDER and
+        referenceId=workOrderId. GOOD increases available stock; DAMAGED and
+        PENDING_INSPECTION increase quarantine only. Update quantityReturned atomically;
+        never change original quantityUsed or its ISSUE transaction. Return total
+        plus confirmed-used cannot exceed issued quantity. Returns after WO terminal and after
+        Part/Warehouse INACTIVE are allowed for reconciliation. A new return
+        validates scoped WO; successful retries remain available during an outage.
+        New RETURN entries include workOrderPartId, balanceBefore and balanceAfter.
+      x-permissions:
+        - inventory:issue
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - quantity
+                - note
+                - condition
+              properties:
+                quantity:
+                  $ref: "#/components/schemas/PositiveQuantity"
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                condition:
+                  type: string
+                  enum:
+                    - GOOD
+                    - DAMAGED
+                    - PENDING_INSPECTION
+      responses:
+        "200":
+          description: Updated usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderPart"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /inventory-audit:
+    get:
+      summary: Paginated before/after catalog and threshold history (staff only)
+      x-permissions:
+        - inventory:read
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: entityType
+          in: query
+          schema:
+            enum:
+              - PART
+              - WAREHOUSE
+              - STOCK
+        - name: entityId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Tenant-filtered audit page; immutable actorId, before, after, action, timestamp
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageFields"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Audit"
+  /stock-transactions/{id}/inspect:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      summary: Release inspected quarantine to available stock or scrap it
+      description: |-
+        Source id must be a DAMAGED/PENDING_INSPECTION return in this tenant.
+        All dispositions together cannot exceed that return's quantity. RELEASE
+        requires active catalog/warehouse; SCRAP permits inactive. Both retain
+        provenance and available/quarantine before/after balances. Atomic and idempotent.
+      x-permissions:
+        - inventory:manage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - quantity
+                - disposition
+                - note
+              properties:
+                quantity:
+                  $ref: "#/components/schemas/PositiveQuantity"
+                disposition:
+                  enum:
+                    - RELEASE
+                    - SCRAP
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Immutable disposition ledger entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "409":
+          description: Source already fully processed or insufficient quarantine
+        "422":
+          description: Wrong source or inactive release target
+  /work-order-parts/{id}/confirm-use:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      summary: Technician who completed the report confirms actual use against a completed service report
+      x-permissions:
+        - work_order:execute
+        - service_report:submit
+      description: |-
+        Calls real scoped WO detail, assignment history and service-report APIs with the caller JWT.
+        Report ID, WO, technician and equipment/customer association must match.
+        Only COMPLETED accepted. Confirmed + returned <= issued under the same row
+        locks as RETURN. Each confirmation is incremental and immutable. Replays
+        recheck completed report assignment; original result is stable. RemovedPartNote is
+        customer-visible and required for a disposition other than NOT_APPLICABLE.
+        The stock count is unchanged. There is no inferred or backdated installation time.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmInput"
+      responses:
+        "201":
+          description: Confirmation; updates confirmed quantity and stores idempotent result atomically
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+        "403":
+          description: Not the Technician of the completed report
+        "409":
+          description: WO is not completed, key mismatch or excessive confirmed quantity
+        "422":
+          description: Wrong report/technician or missing removed-component explanation
+  /usage-confirmations/{id}/reverse:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      summary: Inventory Staff reverses an erroneous confirmation once, retaining the original
+      x-permissions:
+        - inventory:issue
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - note
+              properties:
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "201":
+          description: Full reversal of this confirmation; original remains visible as corrected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+        "409":
+          description: Already reversed or idempotency key mismatch
+  /equipment/{id}/service-parts:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      summary: Customer-safe confirmed parts and corrections for one scoped Equipment
+      x-permissions:
+        - equipment:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      description: |-
+        Inventory validates live Asset scope with the user's JWT before reading.
+        Tenant + equipment + customer filter applies. No raw stock, cost, warehouse,
+        actor IDs or internal notes. Reversed originals have effectiveQuantity=0
+        even when the reversal is on another page; reversal rows are corrections,
+        not another installation. Part snapshot is historical, not a live rename.
+        Cost/warranty are explicitly NOT_PROVIDED_BY_INVENTORY/NOT_DETERMINED_BY_INVENTORY.
+        Missing price never means free and replacement never automatically resets
+        equipment warranty. Actual decisions come from SR/approved estimates.
+        Legacy confirmed-use history can be incomplete; empty means no recorded
+        confirmations, not proof that no physical repair occurred.
+        Asset exposes /equipment/{equipmentId}/service-parts via its own Gateway
+        route and includes a bounded preview in dossier. Asset wraps the page in
+        AVAILABLE/UNAVAILABLE/RESTRICTED/NOT_CONFIGURED/NOT_FOUND Section semantics.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Inventory page (Asset wraps it in a Section)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageFields"
+                  - type: object
+                    properties:
+                      meaning:
+                        const: CONFIRMED_USE_AND_CORRECTIONS_ONLY
+                      legacyHistoryMayBeIncomplete:
+                        const: true
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/ServicePart"
+        "404":
+          description: Equipment outside caller scope
+        "503":
+          description: Asset access cannot be verified; never returns an empty success on outage
+  /work-orders/{id}/compatible-parts:
+    get:
+      summary: Active parts compatible with the equipment of this assigned work order
+      description: Inventory resolves the live Asset model. An empty stock balance does not exclude a compatible part.
+        Without an unambiguous warehouse stockAvailable is null.
+      parameters:
+        - $ref: "#/components/parameters/InventoryPartRequestsId"
+        - $ref: "#/components/parameters/InventoryPartRequestsPage"
+        - $ref: "#/components/parameters/InventoryPartRequestsPageSize"
+        - name: warehouseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: items with stockAvailable, warehouses, total, page and pageSize
+        "404":
+          description: Outside assignment or warehouse scope
+        "422":
+          description: Cannot resolve equipment model
+  /part-requests/{id}/handover:
+    post:
+      summary: Confirm all outstanding quantities to the currently assigned technician
+      description: Copy planId and expectedVersion from the latest detail. Inventory selects nonexpired batches by
+        earliest expiry and records the request number as reference. All stock movements commit together. Retry
+        with the original key after a lost response.
+      parameters:
+        - $ref: "#/components/parameters/InventoryPartRequestsId"
+        - $ref: "#/components/parameters/Key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - expectedVersion
+                - custodianUserId
+                - planId
+              properties:
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+                custodianUserId:
+                  type: string
+                  format: uuid
+                planId:
+                  type: string
+                  pattern: ^[a-f0-9]{64}$
+      responses:
+        "201":
+          description: All lines committed
+        "409":
+          description: Stock, assignment, version or picking plan changed
+        "503":
+          description: Retry the saved operation or reconcile
+  /work-orders/{id}/part-requests:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    post:
+      summary: Current accepted Technician or Service Manager requests parts
+      description: Legacy WO allowlist ACCEPTED, TRAVELLING, IN_PROGRESS, ON_HOLD. Onsite orders require the current
+        technician, SUBMITTING step, matching warehouse, demand lines and idempotency key. Idempotent by
+        tenant/key and actor/payload.
+      parameters:
+        - $ref: "#/components/parameters/Key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePartRequest"
+      responses:
+        "201":
+          description: Persisted request; no stock change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartRequest"
+        "403":
+          description: Not current accepted Technician or Service Manager
+        "404":
+          description: WO outside tenant/branch/access scope
+        "409":
+          description: Idempotency key reused or WO not eligible
+  /part-requests:
+    get:
+      summary: Paginated scoped queue
+      description: Filters warehouseId, workOrderId, status, page, pageSize. Inventory Staff/SM see their branch;
+        Tenant Admin has read only across tenant. Technician without a WO filter sees own requests; with a
+        currently assigned WO may see its requests.
+      parameters:
+        - name: warehouseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Narrows the authorized warehouse scope
+        - $ref: "#/components/parameters/WorkOrder"
+        - $ref: "#/components/parameters/Status"
+        - $ref: "#/components/parameters/InventoryPartRequestsPage"
+        - $ref: "#/components/parameters/InventoryPartRequestsPageSize"
+      responses:
+        "200":
+          description: items, total, page, pageSize
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/PartRequest"
+  /part-requests/{id}:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    get:
+      summary: Request with per-line committed, pending and remaining quantities
+      responses:
+        "200":
+          description: Request, allowedActions, lines and operations; audit history available at /history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartRequest"
+        "404":
+          description: Outside data scope
+  /part-requests/{id}/history:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    get:
+      summary: Complete request audit through pagination, ascending time/id
+      parameters:
+        - $ref: "#/components/parameters/InventoryPartRequestsPage"
+        - $ref: "#/components/parameters/InventoryPartRequestsPageSize"
+      responses:
+        "200":
+          description: items, total, page, pageSize; each item includes action, actorId, before, after and createdAt
+        "404":
+          description: Outside data scope
+  /part-requests/{id}/fulfillments:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    post:
+      summary: Inventory Staff fulfills one line from a warehouse of the WO branch
+      description: Requires inventory:issue. Header version and quantity are checked under lock before durable PENDING
+        operation creation. The custodian must be the current accepted Technician. handoverReference records the
+        signed physical receipt. It is not an electronic signature. Response/status and recovery follow. Use the
+        original key after timeout.
+      parameters:
+        - $ref: "#/components/parameters/Key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Fulfillment"
+      responses:
+        "201":
+          description: Committed WorkOrderPart, including custodian and handover reference
+        "409":
+          description: Version, quantity, request lifecycle, or WO reservation conflict; inspect error code
+        "503":
+          description: Dependency unavailable; inspect original operation, never retry with a new key
+  /part-requests/{id}/{action}:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+            - reject
+            - cancel
+            - close
+    post:
+      summary: Reasoned optimistic decision preserving all issued stock obligations
+      description: reject/close requires work_order:manage; cancel requires original requester with execute permission
+        or Service Manager. Reject and cancel require zero committed issues. Any PENDING or unsettled ABORTED
+        issue blocks the decision. Same completed decision/version/reason can replay.
+      requestBody:
+        $ref: "#/components/requestBodies/Decision"
+      responses:
+        "200":
+          description: Updated detail
+        "409":
+          description: REQUEST_VERSION_CONFLICT, REQUEST_NOT_OPEN, REQUEST_PENDING_ISSUE, or REQUEST_ALREADY_ISSUED
+  /work-order-parts/{id}/return-requests:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    post:
+      summary: Original recorded custodian or Service Manager proposes a return
+      description: Allowed after WO completion or reassignment, including inactive inventory. Does not change stock.
+        Legacy usage with no recorded custodian requires staff reconciliation through existing direct RETURN,
+        not an invented owner.
+      parameters:
+        - $ref: "#/components/parameters/Key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReturnRequest"
+      responses:
+        "201":
+          description: Persisted proposal and immutable original custodian
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartReturnRequest"
+        "409":
+          description: Excess open requested return or CUSTODY_NOT_RECORDED
+  /return-requests:
+    get:
+      summary: Paginated return queue scoped by tenant, branch and custodian
+      parameters:
+        - name: warehouseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Narrows the authorized warehouse scope
+        - $ref: "#/components/parameters/WorkOrder"
+        - $ref: "#/components/parameters/Status"
+        - $ref: "#/components/parameters/InventoryPartRequestsPage"
+        - $ref: "#/components/parameters/InventoryPartRequestsPageSize"
+      responses:
+        "200":
+          description: Paginated requests; Technician sees own/custodial records only
+  /return-requests/{id}:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    get:
+      summary: Original warehouse, proposed, received, pending and currently receivable quantity
+      responses:
+        "200":
+          description: Detail, operation-linked receipts and allowedActions; audit at /history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartReturnRequest"
+        "404":
+          description: Outside data scope
+  /return-requests/{id}/history:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    get:
+      summary: Complete scoped return audit through pagination
+      parameters:
+        - $ref: "#/components/parameters/InventoryPartRequestsPage"
+        - $ref: "#/components/parameters/InventoryPartRequestsPageSize"
+      responses:
+        "200":
+          description: items, total, page, pageSize; append-only create/decision/receipt history
+        "404":
+          description: Outside data scope
+  /return-requests/{id}/receipts:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+    post:
+      summary: Inventory Staff records actual goods received, allowing partial receipt
+      parameters:
+        - $ref: "#/components/parameters/Key"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Receipt"
+      responses:
+        "200":
+          description: Updated WorkOrderPart; receipt and RETURN atomic, original warehouse only
+        "409":
+          description: Version, proposed quantity, or current unreconciled usage conflict
+  /return-requests/{id}/{action}:
+    parameters:
+      - $ref: "#/components/parameters/InventoryPartRequestsId"
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+            - cancel
+            - close
+    post:
+      summary: Cancel before receipt or close the outstanding proposal with reason
+      requestBody:
+        $ref: "#/components/requestBodies/Decision"
+      responses:
+        "200":
+          description: Updated request; never changes the original usage obligations
+        "409":
+          description: Request closed, stale version, or cancel after receipt
+  /inventory-operations:
+    get:
+      x-permissions:
+        - inventory:read
+      description: List ISSUE operations, newest first with id tie-break. Page defaults 1/20, max pageSize 100.
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum:
+              - PENDING
+              - COMMITTED
+              - ABORTED
+        - name: workOrderId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: reservationPending
+          in: query
+          schema:
+            type: boolean
+          description: True includes PENDING or terminal operations not yet settled at WO
+      responses:
+        "200":
+          description: Recovery list
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - page
+                  - pageSize
+                  - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Operation"
+                  page:
+                    type: integer
+                  pageSize:
+                    type: integer
+                  total:
+                    type: integer
+  /inventory-operations/{key}:
+    parameters:
+      - $ref: "#/components/parameters/InventoryReservationsKey"
+    get:
+      x-permissions:
+        - inventory:read
+      responses:
+        "200":
+          $ref: "#/components/responses/Proof"
+        "404":
+          description: Missing or another tenant
+  /internal/inventory-operations/{key}:
+    parameters:
+      - $ref: "#/components/parameters/InventoryReservationsKey"
+    get:
+      x-permissions:
+        - inventory:issue
+      description: WO must verify operation=ISSUE, tenant, workOrderId, key and fingerprint before reserve/settle. A
+        PENDING proof grants no terminal release.
+      responses:
+        "200":
+          $ref: "#/components/responses/Proof"
+        "404":
+          description: Missing or another tenant
+  /inventory-operations/{key}/retry:
+    parameters:
+      - $ref: "#/components/parameters/InventoryReservationsKey"
+    post:
+      x-permissions:
+        - inventory:issue
+      description: Resume the exact stored ISSUE with a current authorized token. COMMITTED replays the original usage
+        response and retries settlement; ABORTED replays the original failure and retries release. Never
+        reissues committed stock.
+      responses:
+        "201":
+          description: Original committed usage, even if finalization still pending; inspect header
+          headers:
+            X-Inventory-Reservation-State:
+              schema:
+                type: string
+                enum:
+                  - SETTLED
+                  - PENDING_FINALIZE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderPart"
+        "409":
+          description: Stored abort/conflict; inspect operation proof
+        "503":
+          description: Still pending; preserve key and retry or explicitly abort
+  /inventory-operations/{key}/abort:
+    parameters:
+      - $ref: "#/components/parameters/InventoryReservationsKey"
+    post:
+      x-permissions:
+        - inventory:issue
+      description: Under the operation key lock, abort only an uncommitted ISSUE, then attempt verified WO release.
+        Repeat is safe. Committed stock needs RETURN, not abort. No timer expires this operation.
+      responses:
+        "200":
+          description: Operation ABORTED; may still await WO release
+          headers:
+            X-Inventory-Reservation-State:
+              schema:
+                type: string
+                enum:
+                  - SETTLED
+                  - PENDING_RELEASE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "409":
+          description: Already committed or not an ISSUE
+  /parts/{id}/pricing:
+    put:
+      tags:
+        - Pricing
+      description: inventory:manage. Existing Part GET/list/POST add standardPrice, currency and pricingVersion;
+        costPrice returned only to inventory managers. Existing POST Part optionally accepts nullable prices.
+      parameters:
+        - $ref: "#/components/parameters/MinhUxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - expectedVersion
+              minProperties: 2
+              properties:
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+                costPrice:
+                  $ref: "#/components/schemas/Price"
+                standardPrice:
+                  $ref: "#/components/schemas/Price"
+      responses:
+        "200":
+          description: Updated existing Part response plus nullable prices, currency=VND and incremented pricingVersion.
+            Empty/null values are not zero.
+        "400":
+          description: Invalid decimal or missing price fields
+        "403":
+          description: Inventory management permission required
+        "404":
+          description: Part outside tenant scope
+        "409":
+          description: PRICING_VERSION_CONFLICT; reload before editing again
+  /work-orders/{id}/recommended-parts:
+    get:
+      tags:
+        - RecommendedParts
+      description: inventory:read and work_order:read; live WO tenant/branch/assignment checks. Consumer implemented;
+        new snapshot producer still belongs to Service Request owner. No stock hold or automatic PartRequest.
+      parameters:
+        - $ref: "#/components/parameters/MinhUxId"
+      responses:
+        "200":
+          description: state=NO_SNAPSHOT/WITHDRAWN/APPROVED, workOrderId, reservesStock=false, lines. APPROVED also
+            includes estimateId, estimateRevision, sourceVersion, currency and partTotals. Lines contain
+            immutable approved price and current safe Part metadata. partTotals describes
+            approved/open-to-fulfill/pending-issue/issued/returned/confirmed-used/unreconciled quantities on
+            this WO.
+        "404":
+          description: WO outside current scope
+        "503":
+          description: WO reference unavailable
+  /warehouse-support-documents:
+    get:
+      summary: Page support documents with all visible lines, grouped before pagination
+      description: Filters match any visible line, then return every scoped line of that document. isComplete means
+        all lines are CLOSED, REJECTED or CANCELLED. Quantities are never summed across units.
+      parameters:
+        - name: documentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: partId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: partRequestId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: workOrderId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: warehouseId
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Warehouse selected in the warehouse workspace
+        - name: queue
+          in: query
+          schema:
+            type: string
+            enum:
+              - incoming
+              - open
+          description: Requires warehouseId. Incoming matches in-transit lines delivered to that warehouse. Open matches
+            documents with unfinished lines at that warehouse.
+      responses:
+        "200":
+          description: Page of id/documentNo/createdAt/isComplete/lines. Each line contains the existing transfer ID,
+            version, quantities, status, part, equipmentModelId, equipmentModelCode, urgent, source and
+            destination.
+    post:
+      summary: Destination Staff creates one atomic document with 1-100 part lines
+      description: Same source, destination, mode and request for all lines. Group by part, model and trace. A serial
+        may appear once. Each line has its own urgency. Model filtering is optional. A supplied equipmentModelId
+        must identify an active compatible model. The transfer retains the model code at creation. Sum per part
+        cannot exceed its linked request quantity. No stock is held until each line is approved. Retry same
+        actor/key/payload returns the original document, even after request state changes.
+      parameters:
+        - $ref: "#/components/parameters/WarehouseOperationsKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - sourceWarehouseId
+                - destinationWarehouseId
+                - deliveryMode
+                - reason
+                - lines
+              properties:
+                sourceWarehouseId:
+                  type: string
+                  format: uuid
+                destinationWarehouseId:
+                  type: string
+                  format: uuid
+                partRequestId:
+                  type: string
+                  format: uuid
+                deliveryMode:
+                  type: string
+                  enum:
+                    - WAREHOUSE
+                    - TECHNICIAN
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                neededOn:
+                  type: string
+                  format: date
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - partId
+                      - quantity
+                    properties:
+                      partId:
+                        type: string
+                        format: uuid
+                      equipmentModelId:
+                        type: string
+                        format: uuid
+                      urgent:
+                        type: boolean
+                        default: false
+                      quantity:
+                        $ref: "#/components/schemas/WarehouseOperationsQuantity"
+                      lotNumber:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      serialNumber:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      expiresOn:
+                        type: string
+                        format: date
+      responses:
+        "201":
+          description: Created document and lines; no partial creation
+        "409":
+          description: Idempotency key belongs to another actor or payload
+        "422":
+          description: Invalid line, tracking, duplicate trace or excess request quantity
+  /warehouses/{warehouseId}/parts/{partId}/positions:
+    parameters:
+      - $ref: "#/components/parameters/WarehouseId"
+      - $ref: "#/components/parameters/PartId"
+    get:
+      summary: Scoped physical positions with good and quarantined quantities per trace
+      responses:
+        "200":
+          description: Nonempty positions; blank coordinates mean explicitly unlocated goods. Good quantities include held
+            stock and are not per-position availability.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StockPosition"
+  /warehouses/{warehouseId}/desk:
+    get:
+      summary: Live counts for the assigned warehouse desk
+      parameters:
+        - $ref: "#/components/parameters/WarehouseId"
+      responses:
+        "200":
+          description: Counts of open requests, open return proposals, incoming warehouse transfers, active support
+            requests, quarantined parts and low-stock parts. Open request counts do not imply an unfulfilled
+            quantity. Same warehouse scope as stock reads.
+        "403":
+          description: Staff has no current warehouse assignment
+        "404":
+          description: Warehouse outside assigned scope
+  /warehouse-assignments:
+    get:
+      summary: Tenant Admin lists assignments; other staff see their own assignment
+      responses:
+        "200":
+          description: Array of current assignments with warehouse names
+  /warehouse-assignments/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Tenant Admin assigns or replaces the sole keeper in the same primary branch
+      description: The active employee must have no current assignment. For a handover supply the current assignment
+        ID. Both the replacement and its audit record commit together.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - warehouseId
+                - reason
+              properties:
+                warehouseId:
+                  type: string
+                  format: uuid
+                expectedAssignmentId:
+                  type: string
+                  format: uuid
+                  description: Required when replacing an existing keeper. Omit for an unstaffed warehouse.
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "200":
+          description: New assignment
+        "403":
+          description: Tenant Admin required
+        "409":
+          description: Stale assignment or employee already assigned or warehouse deactivated
+        "422":
+          description: Inactive user, missing Inventory Staff role or wrong primary branch
+  /warehouse-assignment-history:
+    get:
+      summary: Tenant Admin reads paginated assignment audit with before/after and reason
+      responses:
+        "200":
+          description: Page of immutable assignment audit
+  /support-warehouses:
+    get:
+      summary: List active warehouses of the assigned staff member's tenant except their own
+      description: Includes other branches regardless of stock. Only warehouse identity is disclosed. The source
+        checks availability when approving a requested quantity.
+      responses:
+        "200":
+          description: Source warehouse choices
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required:
+                    - id
+                    - name
+                    - code
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    name:
+                      type: string
+                    code:
+                      type: string
+        "403":
+          description: Assigned warehouse staff required
+  /warehouse-support:
+    get:
+      summary: Paginated support requests visible to either warehouse, assigned KTV, scoped Manager or Tenant Admin
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: workOrderId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: partId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: partRequestId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Page with quantities, business names and status
+    post:
+      summary: Destination warehouse Staff requests support from another warehouse in tenant
+      parameters:
+        - $ref: "#/components/parameters/WarehouseOperationsKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - sourceWarehouseId
+                - destinationWarehouseId
+                - partId
+                - quantity
+                - deliveryMode
+                - reason
+              properties:
+                sourceWarehouseId:
+                  type: string
+                  format: uuid
+                destinationWarehouseId:
+                  type: string
+                  format: uuid
+                partId:
+                  type: string
+                  format: uuid
+                partRequestId:
+                  type: string
+                  format: uuid
+                  description: Required for TECHNICIAN delivery; validates original request and accepted recipient
+                quantity:
+                  $ref: "#/components/schemas/WarehouseOperationsQuantity"
+                deliveryMode:
+                  type: string
+                  enum:
+                    - WAREHOUSE
+                    - TECHNICIAN
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                urgent:
+                  type: boolean
+                neededOn:
+                  type: string
+                  format: date
+                lotNumber:
+                  type: string
+                  maxLength: 100
+                serialNumber:
+                  type: string
+                  maxLength: 100
+                expiresOn:
+                  type: string
+                  format: date
+      responses:
+        "201":
+          description: Created support request, no stock change
+  /warehouse-support/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Scoped support request with audit
+      responses:
+        "200":
+          description: Request and history
+        "404":
+          description: Outside visible warehouse/technician/tenant scope
+  /warehouse-support/{id}/{action}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: action
+        in: path
+        required: true
+        schema:
+          type: string
+          enum:
+            - approve
+            - reject
+            - cancel
+            - ship
+            - receive
+            - resolve
+            - report
+            - return
+            - confirm-source
+            - confirm-destination
+    post:
+      summary: Execute the next action as the responsible warehouse Staff or designated KTV
+      description: |-
+        approve reserves quantity, ship removes it from source, receive adds actual amount at destination
+        (no destination stock for direct KTV delivery). resolve records missing goods with a mandatory reason.
+        report requires the designated KTV and completed serviceReportId; source receives unused returns.
+        Both warehouses confirm reconciliation; direct requests close only when used + returned = received.
+      parameters:
+        - $ref: "#/components/parameters/WarehouseOperationsKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - expectedVersion
+              properties:
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+                quantity:
+                  $ref: "#/components/schemas/WarehouseOperationsQuantity"
+                note:
+                  type: string
+                  maxLength: 2000
+                shelf:
+                  type: string
+                  maxLength: 50
+                level:
+                  type: string
+                  maxLength: 50
+                bin:
+                  type: string
+                  maxLength: 50
+                condition:
+                  type: string
+                  enum:
+                    - GOOD
+                    - DAMAGED
+                    - PENDING_INSPECTION
+                serviceReportId:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Result or durable Inventory ISSUE operation for direct delivery
+        "409":
+          description: Version/state/quantity/stock conflict; reload before changing the intent
+  /warehouses/{warehouseId}/parts/{partId}/batches:
+    parameters:
+      - $ref: "#/components/parameters/WarehouseId"
+      - $ref: "#/components/parameters/PartId"
+    get:
+      summary: Scoped lot/serial/date balances, including held and quarantine
+      responses:
+        "200":
+          description: Array of StockBatch
+  /tenant-review/decisions:
+    get:
+      summary: Nhật ký phê duyệt kho
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /tenant-review/adjustments:
+    get:
+      summary: Danh sách điều chỉnh tồn
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /tenant-review/events:
+    get:
+      summary: Nhật ký hoạt động kho
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /tenant-review/staff/{id}:
+    get:
+      summary: Phân công kho của nhân viên
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /tenant-review/branch/{id}:
+    get:
+      summary: Tổng hợp kho chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - branch:manage
+  /part-requests/{id}/warehouse:
+    put:
+      summary: Chọn kho cấp phụ tùng
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - inventory:read
+      requestBody:
+        description: AssignmentInput
+        content:
+          application/json:
+            schema:
+              type: object
+  /warehouses/{warehouseId}/check-position:
+    get:
+      summary: Kiểm tra vị trí lưu kho
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: warehouseId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - inventory:read
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |-
+        Client UUID retained durably with tenant, endpoint, canonical payload hash
+        and response. Same key/body returns the original result; another body or
+        endpoint with the same tenant/key returns 409. Decimal strings and UUIDs
+        are normalized before hashing. Migration 0003 stores the request, actor,
+        response and phase. ISSUE may be PENDING after a timeout; retry the SAME
+        key, not a fresh key. No automatic expiry during MVP. Replay still checks
+        current authentication, permissions and tenant scope.
+      schema:
+        type: string
+        format: uuid
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InventoryPartRequestsId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InventoryPartRequestsPage:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    InventoryPartRequestsPageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WorkOrder:
+      name: workOrderId
+      in: query
+      schema:
+        type: string
+        format: uuid
+    Status:
+      name: status
+      in: query
+      schema:
+        type: string
+        enum:
+          - OPEN
+          - CLOSED
+          - CANCELLED
+          - REJECTED
+    InventoryReservationsKey:
+      name: key
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MinhUxId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WarehouseOperationsKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WarehouseId:
+      name: warehouseId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PartId:
+      name: partId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Status:
+      type: string
+      enum:
+        - ACTIVE
+        - INACTIVE
+    PartPage:
+      allOf:
+        - $ref: "#/components/schemas/PageFields"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Part"
+    PartInput:
+      allOf:
+        - $ref: "#/components/schemas/PartFields"
+      unevaluatedProperties: false
+    Part:
+      allOf:
+        - $ref: "#/components/schemas/PartFields"
+        - type: object
+          required:
+            - id
+            - status
+            - createdAt
+            - updatedAt
+          properties:
+            currency:
+              type: string
+              const: VND
+            pricingVersion:
+              type: integer
+              minimum: 1
+            id:
+              type: string
+              format: uuid
+            status:
+              $ref: "#/components/schemas/Status"
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+    PartPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        groupName:
+          type: string
+          maxLength: 100
+        manufacturer:
+          type: string
+          maxLength: 150
+        manufacturerCode:
+          type: string
+          maxLength: 100
+        specifications:
+          type: string
+          maxLength: 4000
+        compatibleModels:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+          description: Verified Asset model IDs
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 4000
+        status:
+          $ref: "#/components/schemas/Status"
+    WarehousePage:
+      allOf:
+        - $ref: "#/components/schemas/PageFields"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Warehouse"
+    WarehouseInput:
+      allOf:
+        - $ref: "#/components/schemas/WarehouseFields"
+      unevaluatedProperties: false
+    Warehouse:
+      allOf:
+        - $ref: "#/components/schemas/WarehouseFields"
+        - type: object
+          required:
+            - id
+            - status
+            - createdAt
+            - updatedAt
+          properties:
+            branchName:
+              type:
+                - string
+                - "null"
+              description: Optional current branch name on list reads
+            branchCode:
+              type:
+                - string
+                - "null"
+            id:
+              type: string
+              format: uuid
+            status:
+              $ref: "#/components/schemas/Status"
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+    WarehousePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        address:
+          type:
+            - string
+            - "null"
+          maxLength: 4000
+        status:
+          $ref: "#/components/schemas/Status"
+    StockPage:
+      allOf:
+        - $ref: "#/components/schemas/PageFields"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Stock"
+    Quantity:
+      type: string
+      pattern: ^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$
+      examples:
+        - "0.00"
+        - "12.50"
+    Transaction:
+      type: object
+      required:
+        - id
+        - warehouseId
+        - partId
+        - type
+        - quantity
+        - referenceType
+        - referenceId
+        - note
+        - createdBy
+        - createdAt
+      properties:
+        receivedOn:
+          type:
+            - string
+            - "null"
+          format: date
+          description: Unknown legacy dates stay null
+        shelf:
+          type:
+            - string
+            - "null"
+        level:
+          type:
+            - string
+            - "null"
+        lotNumber:
+          type:
+            - string
+            - "null"
+        serialNumber:
+          type:
+            - string
+            - "null"
+        expiresOn:
+          type:
+            - string
+            - "null"
+          format: date
+        transferId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        quantityPendingInspection:
+          type: string
+          description: Unprocessed quarantined quantity for returned rows
+        part:
+          type: object
+          description: Current metadata on ledger reads, including inactive parts. Prefer partSnapshot for historical
+            labels.
+          properties:
+            name:
+              type: string
+            sku:
+              type: string
+        warehouse:
+          type: object
+          description: Current metadata on ledger reads, including inactive warehouses. Prefer warehouseSnapshot for
+            historical labels.
+          properties:
+            name:
+              type: string
+            code:
+              type: string
+        reasonCode:
+          type:
+            - string
+            - "null"
+        documentReference:
+          type:
+            - string
+            - "null"
+        relatedTransactionId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        returnCondition:
+          type:
+            - string
+            - "null"
+          enum:
+            - GOOD
+            - DAMAGED
+            - PENDING_INSPECTION
+            - null
+        quarantineBefore:
+          anyOf:
+            - $ref: "#/components/schemas/Quantity"
+            - type: "null"
+        quarantineAfter:
+          anyOf:
+            - $ref: "#/components/schemas/Quantity"
+            - type: "null"
+        partSnapshot:
+          type:
+            - object
+            - "null"
+          description: Historical SKU/name/unit/quantity policy; null for legacy rows
+        warehouseSnapshot:
+          type:
+            - object
+            - "null"
+        balanceBefore:
+          anyOf:
+            - $ref: "#/components/schemas/Quantity"
+            - type: "null"
+          description: Null only for legacy rows; never guessed
+        balanceAfter:
+          anyOf:
+            - $ref: "#/components/schemas/Quantity"
+            - type: "null"
+        workOrderPartId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Exact originating usage for a RETURN; null otherwise
+        id:
+          type: string
+          format: uuid
+        warehouseId:
+          type: string
+          format: uuid
+        partId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/TransactionType"
+        quantity:
+          $ref: "#/components/schemas/PositiveQuantity"
+        referenceType:
+          type:
+            - string
+            - "null"
+          enum:
+            - WORK_ORDER
+            - WAREHOUSE_TRANSFER
+            - null
+        referenceId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        note:
+          type:
+            - string
+            - "null"
+        createdBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    Stock:
+      type: object
+      required:
+        - id
+        - warehouseId
+        - partId
+        - quantity
+        - minQuantity
+        - lowStockAlertedAt
+        - updatedAt
+      properties:
+        quantityHeld:
+          type: string
+        quantityAvailable:
+          type: string
+          description: Usable stock minus holds and unheld expired quantities
+        quantityExpired:
+          type: string
+        shelf:
+          type:
+            - string
+            - "null"
+        level:
+          type:
+            - string
+            - "null"
+        bin:
+          type:
+            - string
+            - "null"
+        lastReceivedOn:
+          type:
+            - string
+            - "null"
+          format: date
+        id:
+          type: string
+          format: uuid
+        warehouseId:
+          type: string
+          format: uuid
+        partId:
+          type: string
+          format: uuid
+        quantity:
+          $ref: "#/components/schemas/Quantity"
+        quantityQuarantined:
+          $ref: "#/components/schemas/Quantity"
+          description: Not available for ISSUE
+        quantityPhysicalAtWarehouse:
+          type: string
+          readOnly: true
+          pattern: ^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$
+          description: Available plus quarantine; stock list only. This derived sum can exceed the 10 integer digits
+            allowed in either individual stock bucket.
+        isLowStock:
+          type: boolean
+        shortageQuantity:
+          $ref: "#/components/schemas/Quantity"
+        part:
+          $ref: "#/components/schemas/Part"
+        warehouse:
+          $ref: "#/components/schemas/Warehouse"
+        minQuantity:
+          $ref: "#/components/schemas/Quantity"
+        lowStockAlertedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TransactionType:
+      type: string
+      enum:
+        - RECEIVE
+        - ISSUE
+        - RETURN
+        - ADJUST_IN
+        - ADJUST_OUT
+        - RELEASE
+        - SCRAP
+    TransactionPage:
+      allOf:
+        - $ref: "#/components/schemas/PageFields"
+        - type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/Transaction"
+    StockMutation:
+      allOf:
+        - $ref: "#/components/schemas/StockMutationFields"
+      anyOf:
+        - required:
+            - note
+        - required:
+            - documentReference
+      unevaluatedProperties: false
+    StockMutationFields:
+      type: object
+      required:
+        - warehouseId
+        - partId
+        - quantity
+      properties:
+        receivedOn:
+          type: string
+          format: date
+          description: Required at runtime for RECEIVE; actual warehouse arrival date
+        lotNumber:
+          type: string
+          maxLength: 100
+        serialNumber:
+          type: string
+          maxLength: 100
+        expiresOn:
+          type: string
+          format: date
+        warehouseId:
+          type: string
+          format: uuid
+        partId:
+          type: string
+          format: uuid
+        quantity:
+          $ref: "#/components/schemas/PositiveQuantity"
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        documentReference:
+          type: string
+          minLength: 1
+          maxLength: 150
+    WorkOrderPart:
+      type: object
+      required:
+        - id
+        - workOrderId
+        - partId
+        - warehouseId
+        - stockTransactionId
+        - quantityUsed
+        - quantityReturned
+        - unitCost
+        - recordedBy
+        - createdAt
+      properties:
+        quantityConsumed:
+          $ref: "#/components/schemas/Quantity"
+          description: Confirmed-used only; no longer inferred from unreturned issued quantity
+        quantityIssued:
+          $ref: "#/components/schemas/Quantity"
+        quantityOutstanding:
+          $ref: "#/components/schemas/Quantity"
+          description: Issued minus returned minus resolved loss; includes confirmed use
+        quantityLost:
+          type: string
+          description: Resolved transit loss; never a component installed for the customer
+        quantityConfirmedUsed:
+          $ref: "#/components/schemas/Quantity"
+        quantityUnreconciled:
+          $ref: "#/components/schemas/Quantity"
+          description: Issued minus returned minus confirmed used minus resolved loss
+        confirmations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Confirmation"
+        partSnapshot:
+          type:
+            - object
+            - "null"
+        warehouseSnapshot:
+          type:
+            - object
+            - "null"
+        costMeaning:
+          const: INTERNAL_REFERENCE_COST_NOT_CUSTOMER_PRICE
+        unitCostCurrency:
+          type:
+            - string
+            - "null"
+          pattern: ^[A-Z]{3}$
+        returns:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+          description: Present in GET usage list; linked return ledger rows
+        id:
+          type: string
+          format: uuid
+        workOrderId:
+          type: string
+          format: uuid
+        partId:
+          type: string
+          format: uuid
+        warehouseId:
+          type: string
+          format: uuid
+        stockTransactionId:
+          type: string
+          format: uuid
+        quantityUsed:
+          $ref: "#/components/schemas/PositiveQuantity"
+        quantityReturned:
+          $ref: "#/components/schemas/Quantity"
+        unitCost:
+          anyOf:
+            - $ref: "#/components/schemas/Money"
+            - type: "null"
+        recordedBy:
+          type: string
+          format: uuid
+        custodianUserId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Original physical recipient; remains responsible after technician reassignment. Null for
+            legacy/direct issues without receipt.
+        handoverReference:
+          type:
+            - string
+            - "null"
+          maxLength: 150
+          description: Warehouse-recorded reference to the signed physical handover, not an electronic signature
+        createdAt:
+          type: string
+          format: date-time
+    Money:
+      type: string
+      pattern: ^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$
+      examples:
+        - "125000.00"
+    PositiveQuantity:
+      allOf:
+        - $ref: "#/components/schemas/Quantity"
+      not:
+        enum:
+          - "0"
+          - "0.0"
+          - "0.00"
+    PageFields:
+      type: object
+      required:
+        - items
+        - total
+        - page
+        - pageSize
+      properties:
+        items:
+          type: array
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+    Audit:
+      type: object
+      required:
+        - id
+        - entityType
+        - entityId
+        - action
+        - actorId
+        - before
+        - after
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        entityType:
+          enum:
+            - PART
+            - WAREHOUSE
+            - STOCK
+        entityId:
+          type: string
+          format: uuid
+        action:
+          enum:
+            - CREATE
+            - UPDATE
+            - THRESHOLD
+        actorId:
+          type: string
+          format: uuid
+        before:
+          type:
+            - object
+            - "null"
+        after:
+          type: object
+        createdAt:
+          type: string
+          format: date-time
+    ConfirmInput:
+      type: object
+      additionalProperties: false
+      required:
+        - quantity
+        - serviceReportId
+        - customerReason
+        - removedPartDisposition
+      properties:
+        quantity:
+          $ref: "#/components/schemas/PositiveQuantity"
+        serviceReportId:
+          type: string
+          format: uuid
+        customerReason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        removedPartDisposition:
+          enum:
+            - NOT_APPLICABLE
+            - RETURNED_TO_CUSTOMER
+            - RETAINED_FOR_REVIEW
+            - DISPOSED_WITH_CONSENT
+        removedPartNote:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Internal only
+    Confirmation:
+      type: object
+      required:
+        - id
+        - tenantId
+        - workOrderPartId
+        - workOrderId
+        - equipmentId
+        - customerId
+        - serviceReportId
+        - kind
+        - quantity
+        - actorId
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          enum:
+            - CONFIRM
+            - REVERSE
+        quantity:
+          $ref: "#/components/schemas/PositiveQuantity"
+        reversesId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    ServicePart:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        workOrderId:
+          type: string
+          format: uuid
+        workOrderNo:
+          type: string
+        serviceReportId:
+          type: string
+          format: uuid
+        kind:
+          enum:
+            - CONFIRM
+            - REVERSE
+        correctsConfirmationId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        isReversed:
+          type: boolean
+        effectiveQuantity:
+          $ref: "#/components/schemas/Quantity"
+        quantity:
+          $ref: "#/components/schemas/PositiveQuantity"
+        part:
+          type:
+            - object
+            - "null"
+        reason:
+          type: string
+        removedPartDisposition:
+          type: string
+        removedPartNote:
+          type:
+            - string
+            - "null"
+        recordedAt:
+          type: string
+          format: date-time
+        costDisclosure:
+          type: object
+        warrantyDisclosure:
+          type: object
+    CreatePartRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reason
+        - lines
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        warehouseId:
+          type: string
+          format: uuid
+          description: Selected handling warehouse; auto-selected only when branch has one active warehouse
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - partId
+              - quantity
+            properties:
+              partId:
+                type: string
+                format: uuid
+              quantity:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+    PartRequest:
+      type: object
+      required:
+        - id
+        - requestNo
+        - branchId
+        - workOrderId
+        - workOrderNo
+        - requestedBy
+        - reason
+        - status
+        - version
+        - lines
+        - fulfillmentStatus
+      properties:
+        id:
+          type: string
+          format: uuid
+        requestNo:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        workOrderId:
+          type: string
+          format: uuid
+        workOrderNo:
+          type: string
+        equipmentId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        requestedBy:
+          type: string
+          format: uuid
+        reason:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+          description: Reload after prepare/commit/abort/decision; do not assume one increment per click. Retry uses
+            original payload/version or operation recovery.
+        status:
+          type: string
+          enum:
+            - OPEN
+            - CLOSED
+            - CANCELLED
+            - REJECTED
+        fulfillmentStatus:
+          type: string
+          enum:
+            - NOT_ISSUED
+            - PARTIALLY_ISSUED
+            - FULLY_ISSUED
+        stockReservedByRequest:
+          type: boolean
+          enum:
+            - false
+        pendingRecovery:
+          type: boolean
+        planId:
+          type: string
+          description: Current warehouse picking plan identifier
+        allowedActions:
+          type: array
+          items:
+            type: string
+            enum:
+              - fulfill
+              - close
+              - reject
+              - cancel
+          description: Detail hints; API still checks current WO/permissions/version.
+        fulfillmentRequiresLiveWorkOrderValidation:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        closedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        closedBy:
+          type:
+            - string
+            - "null"
+          format: uuid
+        closingReason:
+          type:
+            - string
+            - "null"
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              partId:
+                type: string
+                format: uuid
+              partSnapshot:
+                type: object
+                description: Immutable sku/name/unit/allowFractional
+              quantityRequested:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+              quantityIssued:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+              quantityPendingIssue:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+              quantityRemainingToIssue:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+              stockAvailable:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+              enough:
+                type: boolean
+              allocations:
+                type: array
+                items:
+                  type: object
+                description: Quantity, lotNumber, serialNumber and expiresOn when applicable
+              quantityAvailableToFulfill:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+              quantityClosedWithoutIssue:
+                $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+                description: Unfulfilled quantity closed by a reasoned decision; not an active queue item
+              pendingRecovery:
+                type: boolean
+              fulfillments:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OperationSummary"
+    Page:
+      type: object
+      required:
+        - items
+        - total
+        - page
+        - pageSize
+      properties:
+        items:
+          type: array
+          items: {}
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+    Fulfillment:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - lineId
+        - warehouseId
+        - quantity
+        - custodianUserId
+        - handoverReference
+      properties:
+        lotNumber:
+          type: string
+        serialNumber:
+          type: string
+        expiresOn:
+          type: string
+          format: date
+        expectedVersion:
+          type: integer
+          minimum: 1
+        lineId:
+          type: string
+          format: uuid
+        warehouseId:
+          type: string
+          format: uuid
+        quantity:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        custodianUserId:
+          type: string
+          format: uuid
+        handoverReference:
+          type: string
+          minLength: 1
+          maxLength: 150
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    ReturnRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - quantity
+        - reason
+      properties:
+        quantity:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    PartReturnRequest:
+      type: object
+      required:
+        - id
+        - requestNo
+        - workOrderId
+        - workOrderPartId
+        - warehouseId
+        - custodianUserId
+        - requestedBy
+        - reason
+        - status
+        - version
+        - quantityRequested
+        - quantityReceived
+        - quantityPendingReceipt
+      properties:
+        id:
+          type: string
+          format: uuid
+        requestNo:
+          type: string
+        branchId:
+          type: string
+          format: uuid
+        workOrderId:
+          type: string
+          format: uuid
+        workOrderPartId:
+          type: string
+          format: uuid
+        warehouseId:
+          type: string
+          format: uuid
+          description: Immutable original issue warehouse
+        custodianUserId:
+          type: string
+          format: uuid
+          description: Original recipient; reassignment never overwrites this
+        requestedBy:
+          type: string
+          format: uuid
+          description: May be Service Manager acting for the custodian
+        reason:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum:
+            - OPEN
+            - CLOSED
+            - CANCELLED
+        receiptStatus:
+          type: string
+          enum:
+            - NOT_RECEIVED
+            - PARTIALLY_RECEIVED
+            - RECEIVED
+        quantityRequested:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        quantityReceived:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        quantityPendingReceipt:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        quantityUnreceived:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        quantityClosedWithoutReceipt:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+          description: Unreceived quantity closed from this proposal; original usage obligations remain
+        quantityReceivableNow:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        usageQuantityUnreconciled:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        custodyMeaning:
+          type: string
+          enum:
+            - ORIGINAL_RECIPIENT_REMAINS_RESPONSIBLE
+        usage:
+          type: object
+          description: Original issued WorkOrderPart with snapshots and custody fields; internal staff only.
+        allowedActions:
+          type: array
+          items:
+            type: string
+            enum:
+              - receive
+              - close
+              - cancel
+        receipts:
+          type: array
+          items:
+            $ref: "#/components/schemas/OperationSummary"
+    Receipt:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - quantity
+        - condition
+        - note
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+        quantity:
+          $ref: "#/components/schemas/InventoryPartRequestsQuantity"
+        condition:
+          type: string
+          enum:
+            - GOOD
+            - DAMAGED
+            - PENDING_INSPECTION
+        note:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    Operation:
+      type: object
+      required:
+        - key
+        - tenantId
+        - operation
+        - fingerprint
+        - request
+        - actorId
+        - workOrderId
+        - state
+        - httpStatus
+        - response
+        - reservationSettledAt
+        - createdAt
+        - updatedAt
+      properties:
+        key:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        operation:
+          const: ISSUE
+        fingerprint:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        request:
+          type: object
+          description: Normalized business request, no token
+        actorId:
+          type: string
+          format: uuid
+        workOrderId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        state:
+          type: string
+          enum:
+            - PENDING
+            - COMMITTED
+            - ABORTED
+        httpStatus:
+          type:
+            - integer
+            - "null"
+        response:
+          description: Immutable original usage/ledger or error; null while PENDING
+        reservationSettledAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        recovery:
+          type: object
+          properties:
+            stockOutcome:
+              enum:
+                - ISSUED
+                - NOT_ISSUED
+                - UNCONFIRMED
+            synchronization:
+              enum:
+                - SETTLED
+                - PENDING_FINALIZE
+                - PENDING_RELEASE
+                - PENDING
+            responsibleActorId:
+              type: string
+              format: uuid
+            pendingSince:
+              type:
+                - string
+                - "null"
+              format: date-time
+            nextActions:
+              type: array
+              items:
+                enum:
+                  - RETRY_SAME_OPERATION
+                  - ABORT_BEFORE_COMMIT
+                  - RETRY_SETTLEMENT
+            mayCreateReplacementOperation:
+              type: boolean
+    Price:
+      type:
+        - string
+        - "null"
+      pattern: ^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$
+    WarehouseOperationsQuantity:
+      type: string
+      pattern: ^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$
+    StockPosition:
+      type: object
+      required:
+        - id
+        - tenantId
+        - stockId
+        - shelf
+        - level
+        - bin
+        - traceCode
+        - quantity
+        - quarantine
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        stockId:
+          type: string
+          format: uuid
+        shelf:
+          type: string
+        level:
+          type: string
+        bin:
+          type: string
+        traceCode:
+          type: string
+        quantity:
+          $ref: "#/components/schemas/WarehouseOperationsQuantity"
+        quarantine:
+          $ref: "#/components/schemas/WarehouseOperationsQuantity"
+        updatedAt:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    PartFields:
+      type: object
+      required:
+        - name
+        - unit
+      properties:
+        groupName:
+          type: string
+          maxLength: 100
+        manufacturer:
+          type: string
+          maxLength: 150
+        manufacturerCode:
+          type: string
+          maxLength: 100
+        specifications:
+          type: string
+          maxLength: 4000
+        compatibleModels:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+          description: Verified Asset model IDs
+        trackingMode:
+          type: string
+          enum:
+            - NONE
+            - LOT
+            - SERIAL
+          default: NONE
+        trackExpiry:
+          type: boolean
+          default: false
+        costPrice:
+          type:
+            - string
+            - "null"
+          pattern: ^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$
+          description: Catalogue cost. Visible only with inventory:manage; null is unknown.
+        standardPrice:
+          type:
+            - string
+            - "null"
+          pattern: ^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$
+          description: Reference price in VND; null is unknown.
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 100
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        unit:
+          type: string
+          minLength: 1
+          maxLength: 30
+        allowFractional:
+          type: boolean
+          default: false
+          description: Immutable quantity policy. Legacy parts retain true; no historical rounding.
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 4000
+    WarehouseFields:
+      type: object
+      required:
+        - branchId
+        - code
+        - name
+      properties:
+        branchId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          minLength: 1
+          maxLength: 50
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        address:
+          type:
+            - string
+            - "null"
+          maxLength: 4000
+    InventoryPartRequestsQuantity:
+      type: string
+      pattern: ^(0|[1-9][0-9]{0,9})(\.[0-9]{1,2})?$
+      description: Nonnegative decimal string in projections; mutation inputs must be positive at runtime. Whole units
+        cannot have fractions.
+    OperationSummary:
+      type: object
+      properties:
+        key:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+            - PENDING
+            - COMMITTED
+            - ABORTED
+        actorId:
+          type: string
+          format: uuid
+        request:
+          type: object
+          description: Original ISSUE/RETURN movement; the WO proof allowlist is unchanged.
+        businessContext:
+          type: object
+          description: Inventory-only immutable phiếu/version/custodian/handover metadata; not part of WO proof.
+          properties:
+            partRequestId:
+              type: string
+              format: uuid
+            partRequestLineId:
+              type: string
+              format: uuid
+            returnRequestId:
+              type: string
+              format: uuid
+            requestVersion:
+              type: integer
+            custodianUserId:
+              type: string
+              format: uuid
+            handoverReference:
+              type: string
+        response:
+          type:
+            - object
+            - "null"
+        httpStatus:
+          type:
+            - integer
+            - "null"
+        reservationSettledAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    Decision:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedVersion
+        - reason
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+  responses:
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Permission or user type denied
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadRequest:
+      description: Invalid body/decimal/key
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Duplicate code/key or insufficient stock/terminal WO/excess return
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Missing or outside token tenant
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InvalidReference:
+      description: Invalid or inactive Part/Warehouse/Branch/WO reference
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Upstream:
+      description: Organization or Work Order unavailable/failed; no local stock write
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Proof:
+      description: Tenant-scoped operation proof
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Operation"
+  requestBodies:
+    Decision:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Decision"

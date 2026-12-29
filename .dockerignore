@@ -1,0 +1,14 @@
+.git
+**/tmp
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/build
+**/.dart_tool
+**/.flutter-plugins*
+apps/mobile
+docs
+scripts
+*.log

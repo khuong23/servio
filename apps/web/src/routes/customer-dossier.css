@@ -1,0 +1,211 @@
+.workshop-shell .registration-page:has(> .customer-dossier) > .registration-header {
+  margin-bottom: 0;
+}
+
+.workshop-shell .registration-page:has(> .customer-dossier) .page-title-back {
+  color: var(--shop-accent);
+}
+
+.workshop-shell .registration-page:has(> .customer-dossier) .page-title-back:hover {
+  color: var(--shop-hover);
+}
+
+.customer-dossier,
+.customer-dossier .sd-section-panel {
+  min-width: 0;
+}
+
+.customer-dossier .equipment-summary.customer-dossier__metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.customer-dossier .equipment-summary__card {
+  justify-content: flex-start;
+}
+
+.customer-dossier .ws-text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.customer-dossier .ws-text-link > svg { flex: none; }
+
+.customer-dossier .sd-columns.customer-dossier__profile { align-items: stretch; }
+
+.customer-dossier__profile > .sd-card > header { min-height: 78px; }
+.customer-dossier__profile > .sd-card:first-child .sd-facts > :last-child { grid-column: 1 / -1; }
+.customer-dossier__profile .sd-facts dd > small:empty { display: none; }
+
+.customer-dossier__representative {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--shop-line);
+}
+
+.customer-dossier__admins a { overflow-wrap: anywhere; }
+
+.customer-dossier__sites {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.customer-dossier__sites > li { padding: 16px clamp(12px, 2vw, 22px); }
+.customer-dossier__sites > li + li { border-top: 1px solid var(--shop-line); }
+
+.customer-dossier__site-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.customer-dossier__site-identity {
+  display: flex;
+  align-items: flex-start;
+  flex: 1 1 240px;
+  gap: 10px;
+  min-width: 0;
+}
+
+.customer-dossier__site-icon {
+  display: grid;
+  flex: 0 0 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: var(--shop-radius);
+  background: var(--shop-soft);
+  color: var(--shop-accent);
+}
+
+.customer-dossier__site-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.customer-dossier__site-title h3 {
+  margin: 0;
+  color: var(--shop-ink);
+  font-size: 14px;
+}
+
+.customer-dossier__site-title small {
+  color: var(--shop-muted);
+  font-size: 12px;
+}
+
+.customer-dossier__site-identity p { margin: 0; }
+
+.customer-dossier__site-details {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0 42px;
+}
+
+.customer-dossier__site-details button.ws-text-link {
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.customer-dossier__routing summary { width: fit-content; cursor: pointer; }
+.customer-dossier__routing[open] > div { max-width: 700px; margin-block: 8px; }
+.customer-dossier__routing .ws-form-grid { margin-bottom: 8px; }
+
+.customer-dossier__sites .management-tree {
+  max-width: 760px;
+  margin-block: 8px;
+}
+
+.customer-dossier__sites .management-tree ul { border-color: var(--shop-line); }
+.customer-dossier__sites .management-tree summary:hover { background: var(--shop-soft); }
+.customer-dossier__sites .management-tree__count { white-space: normal; }
+
+.customer-dossier :is(.ws-error, .ws-skeleton) { margin: 16px; }
+.customer-dossier .ws-table a { word-break: break-word; }
+.customer-services :is(.sd-card, .sd-card-body) { min-width: 0; }
+.customer-services .ws-table-wrap { max-width: 100%; overflow-x: auto; }
+.customer-services .ws-table { min-width: 980px; table-layout: fixed; }
+.customer-services .ws-table th { text-transform: uppercase; }
+.customer-services .ws-table th:first-child { width: 24%; }
+.customer-services .ws-table th:nth-child(2) { width: 21%; }
+.customer-services .ws-table th:nth-child(5) { width: 19%; }
+.customer-services .ws-table :is(th, td):last-child {
+  width: 108px;
+  text-align: center;
+  white-space: nowrap;
+}
+.customer-services .ws-table td { overflow-wrap: anywhere; }
+.customer-services .ws-table td :is(strong, small) { display: block; margin-top: 4px; }
+.customer-services .registration-directory__pagination { flex-wrap: wrap; gap: 8px; }
+@media (max-width: 700px) {
+  .customer-services .ws-table { display: table; }
+  .customer-services .ws-table thead { display: table-header-group; }
+  .customer-services .ws-table tbody { display: table-row-group; }
+  .customer-services .ws-table tbody tr { display: table-row; border: 0; }
+  .customer-services .ws-table td {
+    display: table-cell;
+    padding: 14px 20px !important;
+    border-bottom: 1px solid var(--shop-line);
+  }
+  .customer-services .ws-table td::before { display: none; }
+}
+.registration-directory :is(th, td).customer-directory__action { width: 1%; white-space: nowrap; text-align: center; }
+.registration-page .customer-dossier .equipment-filter-card { margin: 0; }
+.registration-page .customer-dossier .equipment-results-card { padding: 0; overflow: hidden; }
+
+.customer-dossier .m2-linked-list {
+  border-color: var(--shop-line);
+  border-radius: var(--shop-radius);
+  background: var(--shop-paper);
+}
+
+.customer-dossier .m2-linked-list > li {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 14px;
+}
+
+.customer-dossier .m2-linked-list > li p { margin: 0; color: var(--shop-muted); }
+.customer-dossier .m2-linked-list > li:hover { background: var(--shop-soft); }
+
+@media (max-width: 700px) {
+  .customer-dossier .equipment-summary.customer-dossier__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .customer-dossier__metrics > :last-child { grid-column: 1 / -1; }
+  .customer-dossier .sd-section-nav { gap: 0; margin-bottom: 16px; }
+  .customer-dossier .sd-section-nav button { padding-inline: 10px; }
+  .customer-dossier__site-details { margin-inline-start: 0; }
+}
+
+.workshop-shell .customer-dossier .customer-dossier__site-select { display: inline; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--shop-ink); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.workshop-shell .customer-dossier .customer-dossier__site-select:hover,
+.workshop-shell .customer-dossier .customer-dossier__site-select[aria-pressed="true"] { color: var(--shop-accent); }
+.workshop-shell .customer-dossier .customer-dossier__site-select:focus-visible { outline: 2px solid var(--shop-accent); outline-offset: 4px; }
+.customer-dossier .management-tree { width: 100%; max-width: none; margin-block: 12px 0; }
+.customer-dossier .management-tree ul { margin-block: 0; margin-left: 15px; padding-left: 16px; border-left-color: var(--shop-line); }
+.customer-dossier .management-tree :is(summary, .management-tree__leaf) { min-height: 34px; padding-block: 0; gap: 6px; }
+.customer-dossier .management-tree summary:hover { background: transparent; }
+.customer-dossier .management-tree .management-tree__select { min-height: 34px; gap: 8px; padding: 5px 8px; border-radius: var(--shop-radius); }
+.customer-dossier .management-tree__select > svg { flex: 0 0 16px; color: var(--shop-muted); }
+.customer-dossier .management-tree__select > span { min-width: 0; }
+.customer-dossier .management-tree strong { font-size: 13px; font-weight: 500; }
+.customer-dossier .management-tree small { color: var(--shop-muted); }
+.customer-dossier .management-tree .management-tree__count { min-width: 78px; margin-left: auto; padding: 2px 8px; border: 1px solid var(--shop-line); border-radius: var(--shop-radius); background: var(--shop-paper); font-size: 11px; text-align: center; }
+.customer-dossier .management-tree__select[aria-pressed="true"] strong,
+.customer-dossier .management-tree__select[aria-pressed="true"] > svg { color: var(--shop-accent); }
+@media (max-width: 640px) {
+  .customer-dossier .management-tree ul { margin-left: 8px; padding-left: 8px; }
+  .customer-dossier .management-tree .management-tree__count { min-width: 64px; padding-inline: 4px; }
+  .customer-dossier .management-tree__select > span small { display: block; }
+}

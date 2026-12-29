@@ -1,0 +1,2468 @@
+openapi: 3.1.0
+info:
+  title: Servio · maintenance
+  version: 1.0.0
+  description: |
+    ### Lập lịch
+    Tra cứu kế hoạch tại `/maintenance-plans`. Dùng `/planning/preview` để kiểm tra lịch trước khi xác nhận qua `/planning/commit`. Phạm vi xử lý phụ thuộc vào chi nhánh phụ trách thiết bị.
+
+    ### Theo dõi từng kỳ
+    Mỗi nhiệm vụ trong `/maintenance-tasks` đại diện cho một kỳ bảo trì. Theo dõi diễn biến qua `/maintenance-tasks/{id}/journey`. Đối chiếu lịch sử kế hoạch và kết quả lệnh sau khi nghiệm thu.
+servers:
+  - url: /api/maintenance
+security:
+  - bearer: []
+paths:
+  /maintenance-plans:
+    get:
+      tags:
+        - Plans
+      summary: List maintenance plans within the caller's branch or customer scope
+      x-permissions:
+        - maintenance:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      description: >-
+        Service Managers see plans assigned to their own branch, including when no
+
+        branch filter is supplied. Tenant Admin can view all plans in the tenant.
+
+        Customer Admin sees plans of their own customer. Site Manager sees only plans and tasks at the assigned
+        site.
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: branchId
+          in: query
+          description: Restrict results to an accessible branch
+          schema:
+            type: string
+            format: uuid
+        - name: taskStatus
+          in: query
+          description: Return plans with at least one matching task. FAILED_CHECKS matches completed tasks with a failed
+            checklist item.
+          schema:
+            type: string
+            enum:
+              - PENDING
+              - WORK_ORDER_CREATED
+              - COMPLETED
+              - FAILED
+              - CANCELLED
+              - FAILED_CHECKS
+        - name: q
+          in: query
+          description: Case-insensitive plan name search
+          schema:
+            type: string
+            maxLength: 100
+        - name: siteId
+          in: query
+          description: Filter by site within the authenticated scope
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/PlanStatus"
+      responses:
+        "200":
+          description: Page of plans and total count for the same scope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags:
+        - Plans
+      summary: Create a plan for an Equipment reference
+      description: |-
+        Validate Equipment through Asset with the forwarded user token and
+        correlation id; derive tenant/customer/site from the scoped EquipmentRef.
+        Manual plans created by a Service Manager inherit the authenticated branch.
+        The caller cannot supply snapshot IDs. RETIRED equipment is ineligible.
+        The plan follows later Equipment moves as defined by.
+      x-permissions:
+        - maintenance:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanInput"
+      responses:
+        "201":
+          description: Created plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidReference"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          $ref: "#/components/responses/UpstreamError"
+  /maintenance-plans/{planId}:
+    parameters:
+      - $ref: "#/components/parameters/PlanId"
+    get:
+      tags:
+        - Plans
+      summary: Read one scoped plan
+      x-permissions:
+        - maintenance:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      responses:
+        "200":
+          description: Plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags:
+        - Plans
+      summary: Update plan details, schedule or status
+      description: |-
+        A PAUSED plan generates no tasks; on resumption its schedule restarts
+        from the resume day without backfilling paused periods.
+        INACTIVE is terminal. Schedule edits only affect future generation;
+        existing Tasks remain unchanged. Schedules use a fixed anchor, with
+        month-end clamping and leap-day restoration, independent of completion.
+        Resume sets the anchor and first due date to the resume day. Combining
+        resume with a schedule edit is rejected with 409. No arbitrary snapshot input.
+      x-permissions:
+        - maintenance:manage
+      x-user-types:
+        - TENANT_STAFF
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanPatch"
+      responses:
+        "200":
+          description: Updated plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /maintenance-tasks:
+    get:
+      tags:
+        - Tasks
+      summary: List scheduled tasks in the caller's scope
+      description: |-
+        Tasks are created by the scheduler. Lists, details, and replacement requests
+        inherit the owning plan’s branch. Service Managers are always restricted to
+        their primary branch. Tenant Admin can access all branches of the tenant.
+      x-permissions:
+        - maintenance:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      parameters:
+        - name: attention
+          in: query
+          schema:
+            type: string
+            enum:
+              - all
+              - due
+              - issues
+          description: Due includes unfinished visits through today in Vietnam. Issues includes failed visits and
+            completed visits with failed checks. All combines both.
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: siteId
+          in: query
+          description: Filter by site within the authenticated scope
+          schema:
+            type: string
+            format: uuid
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: branchId
+          in: query
+          description: Filter within authorized branches
+          schema:
+            type: string
+            format: uuid
+        - name: planId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TaskStatus"
+      responses:
+        "200":
+          description: Page of tasks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /maintenance-tasks/{taskId}:
+    get:
+      tags:
+        - Tasks
+      summary: Read one scoped task and its Work Order reference
+      x-permissions:
+        - maintenance:read
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /maintenance-tasks/{taskId}/replacement:
+    post:
+      tags:
+        - Tasks
+      summary: Request a replacement for a cancelled Work Order
+      description: |-
+        Service Manager explicitly requests a replacement for a PENDING Task
+        whose current workOrderId has a durable cancellation record. requestId
+        is a client-generated UUID; retrying it returns the same allocated WO ID.
+        Only one pending replacement per Task is allowed. The request and
+        MaintenanceWorkOrderReplacementRequested.v1 outbox entry commit together.
+        The Work Order consumer is a separate owner handoff; replaying Due v1
+        never requests a replacement. No automatic business retry loop.
+      x-permissions:
+        - maintenance:manage
+      x-user-types:
+        - TENANT_STAFF
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - requestId
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+      responses:
+        "201":
+          description: Durable request (same result for an idempotent retry)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplacementRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /planning-queue:
+    get:
+      description: Maintenance; maintenance:read. Existing serial items/counts plus paginated groups. Groups include
+        all matching serials, not only the current serial page. Group membership respects
+        tenant/customer/site/branch and source terms.
+      parameters:
+        - name: batchCode
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: batchGroupKey
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: Existing items and counts; additive
+            groups[{key,batchCode,modelId,modelName,customerId,count,items}] and groupTotal.
+  /planning/preview:
+    post:
+      description: Maintenance; maintenance:manage. Imported batches resolve schedules on the server. Source count,
+        dates and frequency override submitted alternatives. Only missing operational scheduling fields can be
+        supplemented.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchSchedule"
+      responses:
+        "200":
+          description: valid and per-serial occurrences, effective dates and errors; no writes.
+        "400":
+          description: BATCH_GROUP_MISMATCH, REGISTRATION_MISMATCH, BATCH_COMMITMENT_INCOMPLETE, or existing validation
+            error.
+  /planning/commit:
+    post:
+      description: Maintenance; maintenance:manage. Revalidates source evidence and atomically creates one schedule
+        per serial. Identical replay reuses plans; changed input with an existing active plan is rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchSchedule"
+      responses:
+        "201":
+          description: committed count and plans.
+        "400":
+          description: Source or schedule validation failed.
+        "409":
+          description: Existing active/prepared plan conflicts with this input.
+  /internal/equipment-registrations/{id}/maintenance-plan:
+    parameters:
+      - $ref: "#/components/parameters/RegistrationId"
+    put:
+      operationId: ensureRegistrationMaintenancePlan
+      summary: Create or link one plan idempotently
+      description: No plan body is accepted. Maintenance fetches the frozen Asset projection using the caller token
+        outside the write transaction. Under a registration advisory lock, matching setup identity/hash returns
+        the original linked Plan; mismatches return 409. CREATE uses the existing Plan/snapshot logic; KEEP
+        preserves schedule/status. Receipt metadata and Plan/history commit together. Replay does not reset a
+        subsequently changed Plan.
+      tags:
+        - Equipment registration
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:manage
+      responses:
+        "200":
+          description: Current resource or committed receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceReceipt"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "502":
+          $ref: "#/components/responses/Error502"
+        "503":
+          $ref: "#/components/responses/Error503"
+    get:
+      operationId: lookupRegistrationMaintenancePlan
+      summary: Look up an already committed local receipt
+      description: GET has no business side effect. Scope by tenant. A 404 does not prove an earlier PUT is no longer
+        in flight and must not unlock mutable source choices.
+      tags:
+        - Equipment registration
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:manage
+      responses:
+        "200":
+          description: Current resource or committed receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceReceipt"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "422":
+          $ref: "#/components/responses/Error422"
+        "502":
+          $ref: "#/components/responses/Error502"
+        "503":
+          $ref: "#/components/responses/Error503"
+  /maintenance-summary:
+    get:
+      summary: Exact counts, earliest active due date, overdue work and bounded attention preview
+      x-permissions:
+        - maintenance:read
+      parameters:
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: branchId
+          in: query
+          description: Optional Tenant Admin filter
+          schema:
+            type: string
+            format: uuid
+        - name: siteId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Scoped aggregate computed over all matching rows, independent of preview truncation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Summary"
+        "400":
+          description: Invalid query
+        "401":
+          description: Authentication required
+        "403":
+          description: Maintenance read permission required
+  /maintenance-history:
+    get:
+      summary: Global scoped Plan/Task audit feed
+      x-permissions:
+        - maintenance:read
+      parameters:
+        - name: branchId
+          in: query
+          description: Staff only within authorized branches
+          schema:
+            type: string
+            format: uuid
+        - name: siteId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: planId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: taskId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: eventType
+          in: query
+          schema:
+            type: string
+            maxLength: 60
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive; must not precede from
+      responses:
+        "200":
+          description: Newest occurredAt then stable id; pageSize 1..100
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryPage"
+        "400":
+          description: Invalid filters/date range
+        "401":
+          description: Authentication required
+        "403":
+          description: Maintenance read permission required
+        "404":
+          description: Scoped resource not found
+  /maintenance-plans/{id}/history:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Paginated Plan history including its Task events
+      x-permissions:
+        - maintenance:read
+      parameters:
+        - name: branchId
+          in: query
+          description: Staff only within authorized branches
+          schema:
+            type: string
+            format: uuid
+        - name: siteId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: planId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: taskId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: eventType
+          in: query
+          schema:
+            type: string
+            maxLength: 60
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive; must not precede from
+      responses:
+        "200":
+          description: Newest occurredAt then stable id; pageSize 1..100
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryPage"
+        "400":
+          description: Invalid filters/date range
+        "401":
+          description: Authentication required
+        "403":
+          description: Maintenance read permission required
+        "404":
+          description: Scoped resource not found
+  /maintenance-tasks/{id}/journey:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Current Task/Plan, every linked WO/replacement, responsibility hint and paginated history
+      description: |-
+        Cancelled WO remains in workOrders; replacement request is a distinct record
+        with its own stable new WO id. A request PENDING means awaiting WO service
+        processing, not that a replacement WO exists. allowedActions contains
+        request-replacement only for permitted staff after a cancellation and no
+        pending request. CUSTOMER actions are empty. Internal cancellation reasons
+        and transport diagnostics are not included. This does not expose WO notes.
+      x-permissions:
+        - maintenance:read
+      parameters:
+        - name: branchId
+          in: query
+          description: Staff only within authorized branches
+          schema:
+            type: string
+            format: uuid
+        - name: siteId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: equipmentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: planId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: taskId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: eventType
+          in: query
+          schema:
+            type: string
+            maxLength: 60
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: Inclusive; must not precede from
+      responses:
+        "200":
+          description: Detailed task journey
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Journey"
+        "403":
+          description: Maintenance read permission required
+        "404":
+          description: Task outside caller scope or not found
+  /equipment-models/{modelId}/maintenance-profiles:
+    get:
+      summary: List up to 100 most recent revisions; staff only
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    maxItems: 100
+                    items:
+                      $ref: "#/components/schemas/MaintenanceRevision"
+                required:
+                  - items
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+    post:
+      summary: Create a policy revision and optionally activate it
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaintenanceDraft"
+  /equipment-models/{modelId}/maintenance-profiles/default:
+    get:
+      summary: Read exact published default independently of history pagination
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+  /equipment-models/{modelId}/maintenance-profiles/{id}:
+    get:
+      summary: Read immutable or draft revision in this model/tenant
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+    put:
+      summary: Update a draft and optionally activate it in the same transaction
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaintenanceEdit"
+  /equipment-models/{modelId}/maintenance-profiles/{id}/publish:
+    post:
+      summary: Publish revision; published content remains immutable
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VersionCommand"
+  /equipment-models/{modelId}/maintenance-profiles/{id}/reactivate:
+    post:
+      summary: Activate a retired or superseded revision without changing its identity or content
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VersionCommand"
+  /equipment-models/{modelId}/maintenance-profiles/{id}/revise:
+    post:
+      summary: Save changed terms from a published or retired revision as a new revision
+      description: Set publish to true to replace the current default atomically. Otherwise the result is a draft.
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaintenanceRevisionCommand"
+  /equipment-models/{modelId}/maintenance-profiles/{id}/retire:
+    post:
+      summary: Retire revision; published content remains immutable
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceRevision"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VersionCommand"
+  /equipment-models/{modelId}/maintenance-profiles/{id}/preview:
+    post:
+      summary: Preview server calendar and validated schedule overrides
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: "#/components/schemas/MaintenanceProfile"
+                  dates:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        itemId:
+                          type: string
+                          format: uuid
+                        date:
+                          type: string
+                          format: date
+                        endDate:
+                          type:
+                            - string
+                            - "null"
+                          format: date
+                          description: Inclusive end resolved for an explicit term; null for UNLIMITED. Absent on legacy snapshots.
+                      required:
+                        - itemId
+                        - date
+                required:
+                  - body
+                  - dates
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CalendarCommand"
+    get:
+      summary: Preview saved schedule at handover date
+      description: ""
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: handoverDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: warrantyEndDate
+          in: query
+          description: Required for WARRANTY_END rules; Asset supplies the frozen applied warranty end during registration
+            preview.
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  body:
+                    $ref: "#/components/schemas/MaintenanceProfile"
+                  dates:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        itemId:
+                          type: string
+                          format: uuid
+                        date:
+                          type: string
+                          format: date
+                        endDate:
+                          type:
+                            - string
+                            - "null"
+                          format: date
+                          description: Inclusive end resolved for an explicit term; null for UNLIMITED. Absent on legacy snapshots.
+                      required:
+                        - itemId
+                        - date
+                required:
+                  - body
+                  - dates
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+  /internal/equipment-registrations/{id}/maintenance-group:
+    put:
+      summary: Maintenance atomic idempotent group ensure
+      description: Authenticated direct call; not exposed by Gateway. Fetches authoritative frozen Asset source,
+        checks fingerprint, and atomically creates all rule plans. Replay returns the same mapping after a Plan
+        later changes. No HTTP while holding DB write locks.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupReceipt"
+        default:
+          description: Validation, authorization, missing reference, stale version, or dependency failure. See  for
+            semantic codes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelServicePoliciesError"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties: {}
+              required: []
+  /maintenance-packages/models/{modelId}:
+    get:
+      summary: Immutable package revisions for this tenant/model (equipment:manage)
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - equipment:manage
+    post:
+      summary: "`{code, expectedRevision, body}`; new code uses revision 0, creates active revision 1; stale edit
+        returns 409 (equipment:manage + maintenance:manage)"
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:manage
+      requestBody:
+        description: SavePackageDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /maintenance-packages/coverage:
+    get:
+      summary: "Tenant-scoped distinct `{modelIds: string[]}` with an ACTIVE package. Asset consults this API for the
+        setup queue; no cross-database queries. (equipment:manage)"
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - equipment:manage
+  /maintenance-packages/resolve:
+    post:
+      summary: "`{modelId, code, revision?}`; active revision only, 404 for foreign tenant/model or retired selection
+        (equipment:manage)"
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - equipment:manage
+      requestBody:
+        description: ResolvePackageDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /maintenance-packages/{id}/retire:
+    post:
+      summary: Stops new selections; frozen existing rights unchanged (equipment:manage + maintenance:manage)
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:manage
+  /planning/imported-packages:
+    post:
+      summary: "`{equipmentIds, branchId?}`; automatic retry-safe provisioning; reports READY/PENDING/WAITING_BRANCH
+        (maintenance:manage, branch scoped)"
+      responses:
+        2XX:
+          description: Thành công
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:manage
+      requestBody:
+        description: ImportedPackagePlanningDto
+        content:
+          application/json:
+            schema:
+              type: object
+  /maintenance-plans/{id}/adjustment-context:
+    get:
+      summary: Thông tin điều chỉnh kế hoạch
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:manage
+  /equipment/{equipmentId}/planning-context:
+    get:
+      summary: Thông tin lập kế hoạch cho thiết bị
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: equipmentId
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+      x-permissions:
+        - maintenance:read
+  /site-maintenance/{id}:
+    get:
+      summary: Lịch bảo trì tại cơ sở
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-user-types:
+        - TENANT_STAFF
+        - CUSTOMER
+      x-permissions:
+        - maintenance:read
+  /maintenance-plans/tenant-review/events:
+    get:
+      summary: Nhật ký kế hoạch bảo trì
+      responses:
+        2XX:
+          description: Thành công
+      x-permissions:
+        - branch:manage
+  /maintenance-plans/tenant-review/branch/{id}:
+    get:
+      summary: Tổng hợp bảo trì theo chi nhánh
+      responses:
+        2XX:
+          description: Thành công
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-permissions:
+        - branch:manage
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    PlanId:
+      name: planId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RegistrationId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    PlanStatus:
+      type: string
+      enum:
+        - ACTIVE
+        - PAUSED
+        - INACTIVE
+    PlanPage:
+      type: object
+      required:
+        - items
+        - page
+        - pageSize
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Plan"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    PlanInput:
+      type: object
+      additionalProperties: false
+      required:
+        - equipmentId
+        - name
+        - frequencyUnit
+        - frequencyValue
+        - nextDueDate
+      properties:
+        equipmentId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+        frequencyUnit:
+          $ref: "#/components/schemas/FrequencyUnit"
+        frequencyValue:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        nextDueDate:
+          type: string
+          format: date
+    Plan:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - equipmentId
+        - name
+        - description
+        - frequencyUnit
+        - frequencyValue
+        - nextDueDate
+        - customerId
+        - customerSiteId
+        - status
+        - lastCompletedAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+        frequencyUnit:
+          $ref: "#/components/schemas/FrequencyUnit"
+        frequencyValue:
+          type: integer
+          minimum: 1
+        termMode:
+          type: string
+          enum:
+            - UNLIMITED
+            - YEARS
+            - WARRANTY_END
+          description: Frozen at Model policy setup; legacy/direct Plans default to UNLIMITED.
+        termYears:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          maximum: 100
+        endDate:
+          type:
+            - string
+            - "null"
+          format: date
+          description: Inclusive service end; cannot be extended through schedule PATCH.
+        hasNextOccurrence:
+          type: boolean
+          description: ACTIVE with a scheduled date within the term and not past expiry.
+        nextDueDate:
+          type: string
+          format: date
+        customerId:
+          type: string
+          format: uuid
+          description: Asset snapshot stored on the plan
+        customerSiteId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Asset snapshot stored on the plan
+        status:
+          $ref: "#/components/schemas/PlanStatus"
+        lastCompletedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    PlanPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+        frequencyUnit:
+          $ref: "#/components/schemas/FrequencyUnit"
+        frequencyValue:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        nextDueDate:
+          type: string
+          format: date
+        status:
+          $ref: "#/components/schemas/PlanStatus"
+    TaskStatus:
+      type: string
+      enum:
+        - PENDING
+        - WORK_ORDER_CREATED
+        - COMPLETED
+        - FAILED
+        - CANCELLED
+    TaskPage:
+      type: object
+      required:
+        - items
+        - page
+        - pageSize
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Task"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    Task:
+      type: object
+      required:
+        - id
+        - maintenancePlanId
+        - scheduledDate
+        - workOrderId
+        - status
+        - attemptCount
+        - lastError
+        - completedAt
+        - createdAt
+        - updatedAt
+      properties:
+        equipmentId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        id:
+          type: string
+          format: uuid
+        maintenancePlanId:
+          type: string
+          format: uuid
+        scheduledDate:
+          type: string
+          format: date
+        workOrderId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        attemptCount:
+          type: integer
+          minimum: 0
+        lastError:
+          type:
+            - string
+            - "null"
+        completedAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ReplacementRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - requestId
+        - taskId
+        - previousWorkOrderId
+        - replacementWorkOrderId
+        - status
+        - createdAt
+      properties:
+        requestId:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        previousWorkOrderId:
+          type: string
+          format: uuid
+        replacementWorkOrderId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            - PENDING
+            - LINKED
+        createdAt:
+          type: string
+          format: date-time
+    BatchSchedule:
+      type: object
+      required:
+        - items
+        - branchId
+        - sourceMode
+        - scheduleMode
+        - name
+        - checklist
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 2000
+          items:
+            type: object
+            required:
+              - equipmentId
+            properties:
+              equipmentId:
+                type: string
+                format: uuid
+              registrationId:
+                type: string
+                format: uuid
+        branchId:
+          type: string
+          format: uuid
+        batchGroupKey:
+          type: string
+          maxLength: 64
+        useImportedSchedule:
+          type: boolean
+        sourceMode:
+          enum:
+            - CUSTOM_COMMITMENT
+            - MODEL_POLICY
+        scheduleMode:
+          enum:
+            - RECURRING
+            - FIXED_DATES
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 10000
+        frequencyUnit:
+          enum:
+            - DAY
+            - WEEK
+            - MONTH
+            - YEAR
+        frequencyValue:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        firstDueDate:
+          type: string
+          format: date
+        maxOccurrences:
+          type: integer
+          minimum: 1
+          maximum: 2000
+        fixedDates:
+          type: array
+          items:
+            type: string
+            format: date
+        checklist:
+          type: array
+          items:
+            type: object
+    MaintenanceReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - registrationId
+        - equipmentId
+        - planId
+        - setupInputHash
+        - replay
+      properties:
+        registrationId:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        planId:
+          type: string
+          format: uuid
+        setupInputHash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        replay:
+          type: boolean
+    Summary:
+      type: object
+      required:
+        - asOf
+        - equipmentId
+        - planCounts
+        - taskCounts
+        - nextDue
+        - duePlansAwaitingScheduler
+        - overdueOpenTaskCount
+        - attentionPreview
+        - attentionPreviewLimit
+        - attentionTotal
+        - scheduleMeaning
+      properties:
+        asOf:
+          type: string
+          format: date-time
+        equipmentId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        planCounts:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: Missing status keys mean zero within an AVAILABLE response
+        taskCounts:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+        nextDue:
+          type:
+            - object
+            - "null"
+          properties:
+            planId:
+              type: string
+              format: uuid
+            date:
+              type: string
+              format: date
+            name:
+              type: string
+        duePlansAwaitingScheduler:
+          type: integer
+          minimum: 0
+          description: ACTIVE plans due on or before today in Vietnam
+        overdueOpenTaskCount:
+          type: integer
+          minimum: 0
+          description: PENDING or WORK_ORDER_CREATED tasks strictly before today in Vietnam
+        attentionPreview:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/Task"
+        attentionPreviewLimit:
+          const: 5
+        attentionTotal:
+          type: integer
+          minimum: 0
+          description: All PENDING/FAILED tasks; not a deduplicated equipment count
+        scheduleMeaning:
+          const: PLAN_DUE_DATE_NOT_CONFIRMED_APPOINTMENT
+    HistoryPage:
+      type: object
+      required:
+        - items
+        - total
+        - page
+        - pageSize
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Entry"
+        total:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+    Journey:
+      type: object
+      required:
+        - task
+        - plan
+        - workOrders
+        - replacements
+        - waitingFor
+        - allowedActions
+        - history
+        - legacyHistoryMayBeIncomplete
+      properties:
+        task:
+          $ref: "#/components/schemas/Task"
+        plan:
+          $ref: "#/components/schemas/Plan"
+        workOrders:
+          type: array
+          items:
+            type: object
+            properties:
+              workOrderId:
+                type: string
+                format: uuid
+              state:
+                type: string
+                enum:
+                  - CREATED
+                  - COMPLETED
+                  - CANCELLED
+              occurredAt:
+                type: string
+                format: date-time
+        replacements:
+          type: array
+          items:
+            type: object
+            description: requestId/previousWorkOrderId/replacementWorkOrderId/status/createdAt
+        waitingFor:
+          type:
+            - string
+            - "null"
+          enum:
+            - WORK_ORDER_SERVICE
+            - SERVICE_MANAGER
+            - WORK_ORDER_TEAM
+            - null
+        allowedActions:
+          type: array
+          items:
+            type: string
+            enum:
+              - request-replacement
+        history:
+          $ref: "#/components/schemas/HistoryPage"
+        legacyHistoryMayBeIncomplete:
+          const: true
+    MaintenanceRevision:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        modelId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        version:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        status:
+          type: string
+          enum:
+            - DRAFT
+            - PUBLISHED
+            - RETIRED
+        isDefault:
+          type: boolean
+        body:
+          $ref: "#/components/schemas/MaintenanceProfile"
+        createdBy:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - modelId
+        - revision
+        - version
+        - status
+        - isDefault
+        - body
+    ModelServicePoliciesError:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          maxLength: 200
+        message:
+          type: string
+          maxLength: 10000
+        details:
+          type: object
+      required:
+        - code
+        - message
+    MaintenanceDraft:
+      type: object
+      additionalProperties: false
+      properties:
+        body:
+          $ref: "#/components/schemas/MaintenanceProfile"
+        activate:
+          type: boolean
+          default: false
+          description: Use the saved revision for new registrations and supersede the previous default.
+      required:
+        - body
+    MaintenanceEdit:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        body:
+          $ref: "#/components/schemas/MaintenanceProfile"
+        activate:
+          type: boolean
+          default: false
+          description: Use the saved revision for new registrations and supersede the previous default.
+      required:
+        - expectedVersion
+        - body
+    VersionCommand:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+      required:
+        - expectedVersion
+    MaintenanceRevisionCommand:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        body:
+          $ref: "#/components/schemas/MaintenanceProfile"
+        publish:
+          type: boolean
+          description: Use the new revision for new registrations and supersede the previous default.
+      required:
+        - expectedVersion
+        - body
+        - publish
+    MaintenanceProfile:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum:
+            - APPLY
+            - NONE
+        name:
+          type: string
+          maxLength: 200
+        terms:
+          type: string
+          maxLength: 10000
+        reason:
+          type: string
+          maxLength: 2000
+        rules:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/ScheduleRule"
+      required:
+        - mode
+        - name
+        - terms
+        - reason
+        - rules
+    CalendarCommand:
+      type: object
+      additionalProperties: false
+      properties:
+        handoverDate:
+          type: string
+          format: date
+        warrantyEndDate:
+          type: string
+          format: date
+          description: Applied warranty end, required when a rule uses WARRANTY_END. Preview does not persist this
+            caller-supplied value; setup revalidates the Asset snapshot.
+        overrides:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/ScheduleOverride"
+      required:
+        - handoverDate
+    GroupReceipt:
+      type: object
+      additionalProperties: false
+      properties:
+        registrationId:
+          type: string
+          format: uuid
+        equipmentId:
+          type: string
+          format: uuid
+        inputHash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        plans:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              itemId:
+                type: string
+                format: uuid
+              planId:
+                type: string
+                format: uuid
+            required:
+              - itemId
+              - planId
+      required:
+        - registrationId
+        - equipmentId
+        - inputHash
+        - plans
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+    FrequencyUnit:
+      type: string
+      enum:
+        - DAY
+        - WEEK
+        - MONTH
+        - YEAR
+    EquipmentRegistrationError:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+    Entry:
+      type: object
+      required:
+        - id
+        - planId
+        - taskId
+        - eventType
+        - actorType
+        - actorId
+        - actorRoles
+        - sourceEventId
+        - changes
+        - context
+        - occurredAt
+        - recordedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        planId:
+          type: string
+          format: uuid
+        taskId:
+          type:
+            - string
+            - "null"
+          format: uuid
+        eventType:
+          type: string
+          examples:
+            - PLAN_CREATED
+            - PLAN_UPDATED
+            - TASK_GENERATED
+            - SCHEDULE_ADVANCED
+            - EQUIPMENT_SNAPSHOT_UPDATED
+            - EQUIPMENT_SNAPSHOT_REFRESHED
+            - WORK_ORDER_CREATED
+            - WORK_ORDER_CANCELLED
+            - WORK_ORDER_COMPLETED
+            - REPLACEMENT_REQUESTED
+            - PLAN_COMPLETION_RECORDED
+        actorType:
+          type: string
+          enum:
+            - USER
+            - SYSTEM
+        actorId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Always null for CUSTOMER
+        actorRoles:
+          type: array
+          items:
+            type: string
+          description: Empty for CUSTOMER
+        sourceEventId:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: Null for CUSTOMER
+        changes:
+          type: object
+          additionalProperties:
+            type: object
+            required:
+              - before
+              - after
+            properties:
+              before: {}
+              after: {}
+        context:
+          type: object
+          description: Captured equipment/customer/site/planName/frequency/anchorDate
+        occurredAt:
+          type: string
+          format: date-time
+        recordedAt:
+          type: string
+          format: date-time
+    ScheduleRule:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        frequencyUnit:
+          type: string
+          enum:
+            - DAY
+            - WEEK
+            - MONTH
+            - YEAR
+        frequencyValue:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        firstOccurrence:
+          type: integer
+          minimum: 1
+          maximum: 100
+        term:
+          $ref: "#/components/schemas/MaintenanceTerm"
+        checklist:
+          type: array
+          maxItems: 60
+          items:
+            $ref: "#/components/schemas/ChecklistItem"
+      required:
+        - id
+        - name
+        - frequencyUnit
+        - frequencyValue
+        - firstOccurrence
+        - checklist
+    ScheduleOverride:
+      type: object
+      additionalProperties: false
+      properties:
+        itemId:
+          type: string
+          format: uuid
+        frequencyValue:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        firstOccurrence:
+          type: integer
+          minimum: 1
+          maximum: 100
+      required:
+        - itemId
+        - frequencyValue
+        - firstOccurrence
+    MaintenanceTerm:
+      description: Legacy omission means UNLIMITED. YEARS includes the anniversary day; WARRANTY_END uses the applied
+        inclusive warranty end.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+          properties:
+            mode:
+              const: UNLIMITED
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+            - years
+          properties:
+            mode:
+              const: YEARS
+            years:
+              type: integer
+              minimum: 1
+              maximum: 100
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+          properties:
+            mode:
+              const: WARRANTY_END
+    ChecklistItem:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 200
+        action:
+          type: string
+          enum:
+            - SAFETY_CHECK
+            - INSPECT
+            - MEASURE
+            - CLEAN
+            - LUBRICATE
+            - TIGHTEN
+            - ADJUST
+            - CALIBRATE
+            - REPLACE
+            - TEST
+        instructions:
+          type: string
+          maxLength: 2000
+        required:
+          type: boolean
+        allowNotApplicable:
+          type: boolean
+      required:
+        - id
+        - title
+        - action
+        - instructions
+        - required
+        - allowNotApplicable
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Permission or scope missing
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Missing or outside caller scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InvalidReference:
+      description: Equipment reference cannot be validated
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamError:
+      description: Asset request failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: State or schedule conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Error400:
+      description: Invalid shape, fields or dates
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error401:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error403:
+      description: Permission missing
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error404:
+      description: Missing or outside tenant scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error409:
+      description: Version, idempotency, policy or registration conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error422:
+      description: Reference or business rule invalid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error502:
+      description: Upstream failure before local commit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
+    Error503:
+      description: Service unavailable before local commit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EquipmentRegistrationError"
